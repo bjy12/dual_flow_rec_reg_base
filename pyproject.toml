@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "b1-uniattn"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["torch==2.5.1", "torchvision==0.20.1", "numpy==2.2.6", "scipy==1.15.2", "SimpleITK==2.5.3"]
+
+[tool.setuptools.packages.find]
+include = ["b1_uniattn*"]
