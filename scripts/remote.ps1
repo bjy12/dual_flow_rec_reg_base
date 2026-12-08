@@ -10,7 +10,8 @@ param(
     [string]$RemoteHost = "exp_3090",
     [string]$RemoteRepo = "/root/codespace/b1-uniattn",
     [string]$RemotePython = "/root/miniconda3/envs/py310-rpf/bin/python",
-    [string[]]$ExtraArgs = @()
+    [string[]]$ExtraArgs = @(),
+    [switch]$SeedPair
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,6 +50,15 @@ switch ($Action) {
         if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 
         $quotedExtra = ($ExtraArgs | ForEach-Object { "'" + ($_ -replace "'", "'\\''") + "'" }) -join " "
+        if ($SeedPair) {
+            if ($ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
+                throw 'SeedPair uses both server configs with their full training schedules.'
+            }
+            $Config = 'configs/v1_fpn_s{42,43}_3090.json'
+            $trainArgs = "scripts/train_s42_s43.py '$RemoteRuns/$ExpName'"
+        } else {
+            $trainArgs = "-m b1_uniattn.train --config '$Config' --output '$RemoteRuns/$ExpName' $quotedExtra"
+        }
         Write-Host "[2/3] Launching isolated run '$ExpName' on $RemoteHost (screen: $SessionName)..."
         $remoteScript = @"
 set -e
@@ -60,7 +70,6 @@ BRANCH='$branch'
 CFG='$Config'
 PY='$RemotePython'
 RUN_TREE="`$REPO/.run_trees/`$EXP"
-OUT_DIR="$RemoteRuns/`$EXP"
 LOG_DIR="$RemoteRuns/_logs"
 LOG_FILE="`$LOG_DIR/`$EXP.log"
 META_FILE="`$LOG_DIR/`$EXP.meta.txt"
@@ -71,7 +80,7 @@ if screen -ls 2>/dev/null | grep -q "\.`$SESS[[:space:]]"; then
     exit 1
 fi
 
-git -C "`$REPO" fetch origin --prune
+git -C "`$REPO" cat-file -e "`$SHA^{commit}" 2>/dev/null || git -C "`$REPO" fetch origin --prune
 if [ -d "`$RUN_TREE" ]; then
     git -C "`$REPO" worktree remove --force "`$RUN_TREE" 2>/dev/null || rm -rf "`$RUN_TREE"
 fi
@@ -87,7 +96,7 @@ started_utc=`$(date -u +%Y-%m-%dT%H:%M:%SZ)
 extra=$quotedExtra
 META
 
-CMD="cd '`$RUN_TREE' && export PYTHONPATH='`$RUN_TREE' && '`$PY' -u -m b1_uniattn.train --config '`$CFG' --output '`$OUT_DIR' $quotedExtra > '`$LOG_FILE' 2>&1"
+CMD="cd '`$RUN_TREE' && export PYTHONPATH='`$RUN_TREE' && '`$PY' -u $trainArgs > '`$LOG_FILE' 2>&1"
 screen -dmS "`$SESS" bash -lc "`$CMD"
 sleep 1
 echo "=== Started ==="

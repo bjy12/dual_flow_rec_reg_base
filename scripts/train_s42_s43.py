@@ -1,0 +1,28 @@
+"""Run the two RTX 3090 experiments in order, including their final evaluations."""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="Parent directory for both seeds")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    for seed in (42, 43):
+        exp = f"v1_fpn_s{seed}"
+        config = root / "configs" / f"{exp}_3090.json"
+        out = args.output.resolve() / exp
+        print(f"Starting {exp} in {out}", flush=True)
+        subprocess.run(
+            [sys.executable, "-u", "-m", "b1_uniattn.train", "--config", str(config),
+             "--output", str(out)],
+            cwd=root, check=True,
+        )
+        print(f"Completed {exp}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
