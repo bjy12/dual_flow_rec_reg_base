@@ -35,6 +35,9 @@ Training supports **two compute targets** and both may run simultaneously across
     ```
 - **Target B — Remote Server `exp_3090` (RTX 3090, passwordless SSH)**:
   - Config: `configs/v1_fpn_s42_3090.json`
+  - Store every remote run under `/root/data-fs/b1-uniattn/runs/<exp_name>/`. This includes raw and EMA checkpoints, best weights, snapshots, metrics, validation files, and final evaluation results. Store launcher logs under `/root/data-fs/b1-uniattn/runs/_logs/`.
+  - For standalone inference or evaluation, pass `--output /root/data-fs/b1-uniattn/runs/<exp_name>/inference/<evaluation_name>`. Use this directory for predicted poses, reports, and visualizations as well.
+  - Keep the remote repository and its worktrees for source code only. Use the same data-fs output paths for manual launches.
   - Commit all changes first, then launch via `scripts/remote.ps1` (auto-pushes to `origin`, creates an isolated commit worktree on the server, and starts a detached `screen` session):
     ```powershell
     .\scripts\remote.ps1 run <exp_name> -Config configs/v1_fpn_s42_3090.json

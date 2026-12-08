@@ -30,6 +30,7 @@ if ($ExpName -and $ExpName -notmatch '^[A-Za-z0-9._-]+$') {
     throw "ExpName must contain only letters, digits, '.', '_', or '-'."
 }
 
+$RemoteRuns = "/root/data-fs/b1-uniattn/runs"
 $SessionName = "b1_$ExpName"
 
 switch ($Action) {
@@ -59,8 +60,8 @@ BRANCH='$branch'
 CFG='$Config'
 PY='$RemotePython'
 RUN_TREE="`$REPO/.run_trees/`$EXP"
-OUT_DIR="`$REPO/runs/`$EXP"
-LOG_DIR="`$REPO/runs/_logs"
+OUT_DIR="$RemoteRuns/`$EXP"
+LOG_DIR="$RemoteRuns/_logs"
 LOG_FILE="`$LOG_DIR/`$EXP.log"
 META_FILE="`$LOG_DIR/`$EXP.meta.txt"
 
@@ -104,11 +105,11 @@ echo "=== SCREENS ==="
 screen -ls 2>/dev/null || true
 if [ -n '$ExpName' ]; then
     echo "=== META ($ExpName) ==="
-    cat '$RemoteRepo/runs/_logs/$ExpName.meta.txt' 2>/dev/null || echo "(no meta)"
+    cat '$RemoteRuns/_logs/$ExpName.meta.txt' 2>/dev/null || echo "(no meta)"
     echo "=== LOG TAIL ($ExpName) ==="
-    tail -n 20 '$RemoteRepo/runs/_logs/$ExpName.log' 2>/dev/null || echo "(no log)"
+    tail -n 20 '$RemoteRuns/_logs/$ExpName.log' 2>/dev/null || echo "(no log)"
     echo "=== METRICS TAIL ($ExpName) ==="
-    tail -n 3 '$RemoteRepo/runs/$ExpName/metrics.jsonl' 2>/dev/null || echo "(no metrics.jsonl yet)"
+    tail -n 3 '$RemoteRuns/$ExpName/metrics.jsonl' 2>/dev/null || echo "(no metrics.jsonl yet)"
 fi
 "@
         Invoke-RemoteBash $remoteScript
@@ -123,12 +124,12 @@ TMP="/tmp/b1_pull_$ExpName.tar.gz"
 STAGE="/tmp/b1_stage_$ExpName"
 rm -rf "`$STAGE" "`$TMP"
 mkdir -p "`$STAGE"
-[ -f "$RemoteRepo/runs/$ExpName/metrics.jsonl" ] && cp "$RemoteRepo/runs/$ExpName/metrics.jsonl" "`$STAGE/"
-[ -f "$RemoteRepo/runs/$ExpName/config.json" ] && cp "$RemoteRepo/runs/$ExpName/config.json" "`$STAGE/"
-[ -d "$RemoteRepo/runs/$ExpName/validation" ] && cp -r "$RemoteRepo/runs/$ExpName/validation" "`$STAGE/"
-[ -d "$RemoteRepo/runs/$ExpName/final" ] && cp -r "$RemoteRepo/runs/$ExpName/final" "`$STAGE/"
-[ -f "$RemoteRepo/runs/_logs/$ExpName.log" ] && cp "$RemoteRepo/runs/_logs/$ExpName.log" "`$STAGE/train.log"
-[ -f "$RemoteRepo/runs/_logs/$ExpName.meta.txt" ] && cp "$RemoteRepo/runs/_logs/$ExpName.meta.txt" "`$STAGE/git_meta.txt"
+[ -f "$RemoteRuns/$ExpName/metrics.jsonl" ] && cp "$RemoteRuns/$ExpName/metrics.jsonl" "`$STAGE/"
+[ -f "$RemoteRuns/$ExpName/config.json" ] && cp "$RemoteRuns/$ExpName/config.json" "`$STAGE/"
+[ -d "$RemoteRuns/$ExpName/validation" ] && cp -r "$RemoteRuns/$ExpName/validation" "`$STAGE/"
+[ -d "$RemoteRuns/$ExpName/final" ] && cp -r "$RemoteRuns/$ExpName/final" "`$STAGE/"
+[ -f "$RemoteRuns/_logs/$ExpName.log" ] && cp "$RemoteRuns/_logs/$ExpName.log" "`$STAGE/train.log"
+[ -f "$RemoteRuns/_logs/$ExpName.meta.txt" ] && cp "$RemoteRuns/_logs/$ExpName.meta.txt" "`$STAGE/git_meta.txt"
 if [ -z "`$(ls -A "`$STAGE")" ]; then
     rm -rf "`$STAGE"
     echo "No lightweight artifacts found for '$ExpName'." >&2
