@@ -11,7 +11,8 @@ param(
     [string]$RemoteRepo = "/root/codespace/b1-uniattn",
     [string]$RemotePython = "/root/miniconda3/envs/py310-rpf/bin/python",
     [string[]]$ExtraArgs = @(),
-    [switch]$SeedPair
+    [switch]$SeedPair,
+    [switch]$Fast
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,12 +51,16 @@ switch ($Action) {
         if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 
         $quotedExtra = ($ExtraArgs | ForEach-Object { "'" + ($_ -replace "'", "'\\''") + "'" }) -join " "
+        if ($Fast -and -not $SeedPair) {
+            throw '-Fast only selects the config family for -SeedPair; use -Config for single runs.'
+        }
         if ($SeedPair) {
             if ($ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
                 throw 'SeedPair uses both server configs with their full training schedules.'
             }
-            $Config = 'configs/v1_fpn_s{42,43}_3090.json'
-            $trainArgs = "scripts/train_s42_s43.py '$RemoteRuns/$ExpName'"
+            $prefix = if ($Fast) { 'v1_fpn_fast' } else { 'v1_fpn' }
+            $Config = "configs/${prefix}_s{42,43}_3090.json"
+            $trainArgs = "scripts/train_s42_s43.py '$RemoteRuns/$ExpName' --prefix $prefix"
         } else {
             $trainArgs = "-m b1_uniattn.train --config '$Config' --output '$RemoteRuns/$ExpName' $quotedExtra"
         }
@@ -96,7 +101,7 @@ started_utc=`$(date -u +%Y-%m-%dT%H:%M:%SZ)
 extra=$quotedExtra
 META
 
-CMD="cd '`$RUN_TREE' && export PYTHONPATH='`$RUN_TREE' && '`$PY' -u $trainArgs > '`$LOG_FILE' 2>&1"
+CMD="cd '`$RUN_TREE' && export PYTHONPATH='`$RUN_TREE' && '`$PY' -u $trainArgs >> '`$LOG_FILE' 2>&1"
 screen -dmS "`$SESS" bash -lc "`$CMD"
 sleep 1
 echo "=== Started ==="

@@ -9,10 +9,12 @@ from pathlib import Path
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="Parent directory for both seeds")
+    parser.add_argument("--prefix", default="v1_fpn", choices=("v1_fpn", "v1_fpn_fast"),
+                        help="Config family: configs/<prefix>_s{42,43}_3090.json")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     for seed in (42, 43):
-        exp = f"v1_fpn_s{seed}"
+        exp = f"{args.prefix}_s{seed}"
         config = root / "configs" / f"{exp}_3090.json"
         out = args.output.resolve() / exp
         print(f"Starting {exp} in {out}", flush=True)
