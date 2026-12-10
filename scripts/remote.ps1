@@ -13,6 +13,7 @@ param(
     [string[]]$ExtraArgs = @(),
     [switch]$SeedPair,
     [switch]$Ablations,
+    [switch]$ParallelPairs,
     [switch]$Demo,
     [switch]$Fast,
     [switch]$Legacy
@@ -41,6 +42,7 @@ $SessionName = "b1_$ExpName"
 switch ($Action) {
     "run" {
         if ($Demo -and -not $Ablations) { throw '-Demo requires -Ablations.' }
+        if ($ParallelPairs -and -not $Ablations) { throw '-ParallelPairs requires -Ablations.' }
         if ($Ablations -and ($SeedPair -or $Fast -or $Legacy -or $ExtraArgs -or $PSBoundParameters.ContainsKey('Config'))) {
             throw '-Ablations selects all four s42 configurations. Only -Demo may shorten the run.'
         }
@@ -67,6 +69,7 @@ switch ($Action) {
         if ($Ablations) {
             $Config = 'configs/v1_fpn_fast_{a1_nosa,a2_nosa,a1_sa,a2_sa}_s42_3090.json'
             $trainArgs = 'scripts/train_ablation.py'
+            if ($ParallelPairs) { $trainArgs += ' --parallel-pairs' }
             if ($Demo) { $trainArgs += " --demo '$ExpName'" }
         } elseif ($SeedPair) {
             if ($ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
