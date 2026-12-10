@@ -6,12 +6,14 @@ param(
     [Parameter(Position = 1)]
     [string]$ExpName,
 
-    [string]$Config = "configs/v1_fpn_s42_3090.json",
+    [string]$Config = "configs/v1_fpn_fast_s42_3090.json",
     [string]$RemoteHost = "exp_3090",
     [string]$RemoteRepo = "/root/codespace/b1-uniattn",
     [string]$RemotePython = "/root/miniconda3/envs/py310-rpf/bin/python",
     [string[]]$ExtraArgs = @(),
-    [switch]$SeedPair
+    [switch]$SeedPair,
+    [switch]$Fast,
+    [switch]$Legacy
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,12 +52,19 @@ switch ($Action) {
         if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 
         $quotedExtra = ($ExtraArgs | ForEach-Object { "'" + ($_ -replace "'", "'\\''") + "'" }) -join " "
+        if (($Fast -or $Legacy) -and -not $SeedPair) {
+            throw '-Fast/-Legacy only select the config family for -SeedPair; use -Config for single runs.'
+        }
+        if ($Fast -and $Legacy) {
+            throw 'Cannot combine -Fast and -Legacy.'
+        }
         if ($SeedPair) {
             if ($ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
                 throw 'SeedPair uses both server configs with their full training schedules.'
             }
-            $Config = 'configs/v1_fpn_s{42,43}_3090.json'
-            $trainArgs = "scripts/train_s42_s43.py '$RemoteRuns/$ExpName'"
+            $prefix = if ($Legacy) { 'v1_fpn' } else { 'v1_fpn_fast' }
+            $Config = "configs/${prefix}_s{42,43}_3090.json"
+            $trainArgs = "scripts/train_s42_s43.py '$RemoteRuns/$ExpName' --prefix $prefix"
         } else {
             $trainArgs = "-m b1_uniattn.train --config '$Config' --output '$RemoteRuns/$ExpName' $quotedExtra"
         }
@@ -96,7 +105,7 @@ started_utc=`$(date -u +%Y-%m-%dT%H:%M:%SZ)
 extra=$quotedExtra
 META
 
-CMD="cd '`$RUN_TREE' && export PYTHONPATH='`$RUN_TREE' && '`$PY' -u $trainArgs > '`$LOG_FILE' 2>&1"
+CMD="cd '`$RUN_TREE' && export PYTHONPATH='`$RUN_TREE' && '`$PY' -u $trainArgs >> '`$LOG_FILE' 2>&1"
 screen -dmS "`$SESS" bash -lc "`$CMD"
 sleep 1
 echo "=== Started ==="

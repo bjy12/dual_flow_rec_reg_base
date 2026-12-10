@@ -9,18 +9,20 @@ from pathlib import Path
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="Parent directory for both seeds")
+    parser.add_argument("--prefix", default="v1_fpn_fast", choices=("v1_fpn", "v1_fpn_fast"),
+                        help="Config family: configs/<prefix>_s{42,43}_3090.json")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     for seed in (42, 43):
-        exp = f"v1_fpn_s{seed}"
+        exp = f"{args.prefix}_s{seed}"
         config = root / "configs" / f"{exp}_3090.json"
         out = args.output.resolve() / exp
         print(f"Starting {exp} in {out}", flush=True)
-        subprocess.run(
-            [sys.executable, "-u", "-m", "b1_uniattn.train", "--config", str(config),
-             "--output", str(out)],
-            cwd=root, check=True,
-        )
+        cmd = [sys.executable, "-u", "-m", "b1_uniattn.train", "--config", str(config),
+               "--output", str(out)]
+        if args.prefix == "v1_fpn_fast":
+            cmd.append("--below-normal")
+        subprocess.run(cmd, cwd=root, check=True)
         print(f"Completed {exp}", flush=True)
 
 

@@ -6,13 +6,16 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from torch.utils.data import DataLoader, Subset, default_collate
+
+from .config import full_fp32
 from .checkpoint import load_model
 from .dataset import UniAttnDataset
 from .pose_codec import rotation_error_rad
 
 
-def to_device(batch, device):
-    return {k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
+def to_device(batch, device, non_blocking=False):
+    return {k: v.to(device, non_blocking=non_blocking) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
 
 
 def write_json(path, value):
@@ -27,8 +30,30 @@ def distribution(values):
                 p90=float(np.percentile(x,90)), p95=float(np.percentile(x,95)))
 
 
+def _make_batch_noise(indices, seed, q_shape, device):
+    noise = []
+    for idx in indices:
+        torch.manual_seed(seed + int(idx))
+        noise.append(torch.randn(q_shape, dtype=torch.float32, device=device))
+    return torch.stack(noise)
+
+
+def _eval_batches(dataset, indices, batch_size, num_workers, seed, device):
+    if num_workers:
+        yield from DataLoader(Subset(dataset, indices), batch_size=batch_size, shuffle=False,
+                              num_workers=num_workers, pin_memory=device.type == 'cuda',
+                              generator=torch.Generator().manual_seed(seed))
+    else:
+        for start in range(0, len(indices), batch_size):
+            yield default_collate([dataset[i] for i in indices[start:start + batch_size]])
+
+
 @torch.no_grad()
-def evaluate(model, dataset, device, steps, seed, output, indices=None, selection_indices=None, save_pose=False):
+@full_fp32()
+def evaluate(model, dataset, device, steps, seed, output, indices=None, selection_indices=None,
+             save_pose=False, batch_size=1, num_workers=0):
+    if type(batch_size) is not int or batch_size < 1 or type(num_workers) is not int or num_workers < 0:
+        raise ValueError('Invalid evaluation batch size or worker count')
     if not dataset.evaluation:
         raise ValueError('Evaluation requires mask-based evaluation points')
     data_config = model.config['data']
@@ -41,43 +66,55 @@ def evaluate(model, dataset, device, steps, seed, output, indices=None, selectio
         raise ValueError('Empty evaluation population')
     was_training = model.training
     model.eval()
-    devices = [device.index or 0] if device.type == 'cuda' else []
+    # manual_seed also reseeds every initialized CUDA generator. Fork them all then, but do not
+    # create a CUDA context just to evaluate on CPU.
+    use_cuda = device.type == 'cuda' or torch.cuda.is_initialized()
+    devices = list(range(torch.cuda.device_count())) if use_cuda else []
+    batch_times = []
     rows = []
     try:
         with torch.random.fork_rng(devices=devices):
-            for position, index in enumerate(indices):
-                sample = dataset[index]
-                batch = to_device({k: v.unsqueeze(0) for k,v in sample.items()
-                                   if isinstance(v,torch.Tensor)}, device)
-                # Match the baseline: one draw per pair; same seed at every step count.
-                torch.manual_seed(seed + index)
+            for samples in _eval_batches(dataset, indices, batch_size, num_workers, seed, device):
+                chunk = samples['dataset_index'].tolist()
+                if chunk != indices[len(rows):len(rows) + len(chunk)]:
+                    raise ValueError('Evaluation dataset indices differ')
+                batch = to_device({k: v for k, v in samples.items() if torch.is_tensor(v)},
+                                  device, non_blocking=bool(num_workers and device.type == 'cuda'))
+                noise = _make_batch_noise(chunk, seed, batch['q_pre'].shape[1:], device)
                 if device.type == 'cuda':
                     torch.cuda.synchronize(device)
                 start = time.perf_counter()
-                prediction = model.predict_pose({k:batch[k] for k in model.condition_keys}, steps)
+                prediction = model.predict_pose({k:batch[k] for k in model.condition_keys}, steps, noise=noise)
                 if device.type == 'cuda':
                     torch.cuda.synchronize(device)
                 elapsed = (time.perf_counter()-start)*1000
+                batch_times.append(elapsed)
                 if not all(torch.isfinite(v).all() for v in prediction.values()):
                     raise RuntimeError('Nonfinite evaluation output')
                 points = batch['points_xyz_mm']
                 def move(matrix):
                     return points @ matrix[..., :3,:3].transpose(-1,-2) + matrix[..., :3,3].unsqueeze(-2)
                 predicted, target = prediction['pose_matrices'], batch['object_t_matrix']
-                tre = (move(predicted)-move(target)).norm(dim=-1).mean(-1)[0]
-                baseline = (points-move(target)).norm(dim=-1).mean(-1)[0]
-                centroid = (prediction['frame_intra_lps'][..., :3,3]-batch['frame_intra_lps'][..., :3,3]).norm(dim=-1)[0]
-                angle = torch.rad2deg(rotation_error_rad(predicted, target))[0]
-                rows.append(dict(sample_uid=sample['sample_uid'], dataset_index=index, seed=seed+index,
-                                 point_tre_mm=float(tre.mean()), baseline_tre_mm=float(baseline.mean()),
-                                 per_vertebra_tre_mm=tre.tolist(), centroid_error_mm=centroid.tolist(),
-                                 rotation_deg=angle.tolist(), degenerate=prediction['degenerate'][0].tolist(),
-                                 inference_ms=elapsed))
-                if save_pose:
-                    rows[-1]['pose_matrices'] = predicted[0].tolist()
-                if (position+1) % 100 == 0:
-                    print(f'Evaluation {position+1}/{len(indices)} steps={steps}', flush=True)
+                tre = (move(predicted)-move(target)).norm(dim=-1).mean(-1)
+                baseline = (points-move(target)).norm(dim=-1).mean(-1)
+                delta = prediction['frame_intra_lps'][..., :3, 3] - batch['frame_intra_lps'][..., :3, 3]
+                centroid = delta.norm(dim=-1)
+                angle = torch.rad2deg(rotation_error_rad(predicted, target))
+                for j, index in enumerate(chunk):
+                    rows.append(dict(sample_uid=samples['sample_uid'][j], dataset_index=index, seed=seed+index,
+                                     point_tre_mm=float(tre[j].mean()), baseline_tre_mm=float(baseline[j].mean()),
+                                     per_vertebra_tre_mm=tre[j].tolist(), centroid_error_mm=centroid[j].tolist(),
+                                     centroid_delta_lps_mm=delta[j].tolist(), rotation_deg=angle[j].tolist(),
+                                     degenerate=prediction['degenerate'][j].tolist(), inference_ms=elapsed/len(chunk)))
+                    if save_pose:
+                        rows[-1]['pose_matrices'] = predicted[j].tolist()
+                    if len(rows) % 100 == 0:
+                        print(f'Evaluation {len(rows)}/{len(indices)} steps={steps}', flush=True)
+        if len(rows) != len(indices):
+            raise ValueError('Incomplete evaluation population')
         summary = dict(num_samples=len(rows), pose_steps=steps, source='standard_gaussian', seed=seed,
+                       eval_batch_size=batch_size, inference_ms_per_batch=distribution(batch_times),
+                       inference_ms_semantics='latency_ms' if batch_size == 1 else 'amortized_throughput_ms',
                        normalization=dataset.normalization,
                        point_tre_mm=distribution([r['point_tre_mm'] for r in rows]),
                        baseline_tre_mm=distribution([r['baseline_tre_mm'] for r in rows]),
@@ -108,6 +145,8 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--asset-root', type=Path, default=Path.cwd(),
                         help='Base directory for relative data paths in an old checkpoint')
+    parser.add_argument('--batch-size', type=int, default=1)
+    parser.add_argument('--num-workers', type=int, default=0)
     parser.add_argument('--index', type=int, help='Predict a single sample and save its pose matrices')
     args = parser.parse_args()
     paths = [args.output / f'{args.split}_{step}steps.json' for step in args.steps]
@@ -125,7 +164,9 @@ def main():
         parser.error('--index outside the split')
     for step, path in zip(args.steps, paths):
         evaluate(model, data, device, step, cfg['training']['validation_seed'], path,
-                 indices=None if args.index is None else [args.index], save_pose=args.index is not None)
+                 indices=None if args.index is None else [args.index], save_pose=args.index is not None,
+                 batch_size=args.batch_size if args.index is None else 1,
+                 num_workers=args.num_workers if args.index is None else 0)
 
 
 if __name__ == '__main__':

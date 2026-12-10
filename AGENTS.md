@@ -3,8 +3,12 @@
 ## 1. Repository Overview
 - Core package: `b1_uniattn/` (`model/`, `dataset.py`, `geometry.py`, `pose_codec.py`, `train.py`, `evaluate.py`, `checkpoint.py`, `config.py`).
 - Configs:
-  - `configs/v1_fpn_s42.json` — Local Windows paths.
-  - `configs/v1_fpn_s42_3090.json` — Remote Linux server (`exp_3090`) paths.
+  - **Default training plan (`bs=12`, `lr=1.4e-4`, `ema_decay=0.998`, TF32, fused AdamW, `val_batch_size=32`, 200 ep Stable + 30 ep WSD to `floor=0.01`, ~4.5 h on RTX 3090)**:
+    - `configs/v1_fpn_fast_s42.json` / `configs/v1_fpn_fast_s43.json` — Local Windows paths.
+    - `configs/v1_fpn_fast_s42_3090.json` / `configs/v1_fpn_fast_s43_3090.json` — Remote Linux server (`exp_3090`) paths.
+  - **Legacy baseline configs** (preserved untouched for `test_equivalence.py` and baseline reproducibility):
+    - `configs/v1_fpn_s42.json` / `configs/v1_fpn_s43.json` — Local Windows paths.
+    - `configs/v1_fpn_s42_3090.json` / `configs/v1_fpn_s43_3090.json` — Remote Linux server (`exp_3090`) paths.
 - Remote helper: `scripts/remote.ps1` (`run`, `status`, `pull`, `stop`).
 - Tests: `tests/` (use `unittest`; `pytest` is not installed).
 
@@ -26,26 +30,29 @@ All code editing and unit testing happen **locally in the current worktree**. Ne
 Training supports **two compute targets** and both may run simultaneously across separate worktrees. Always follow the user's target choice; if unspecified before launching a run, ask whether to run locally or on `exp_3090`.
 
 - **Target A — Local Windows GPU**:
-  - Config: `configs/v1_fpn_s42.json`
+  - Default config: `configs/v1_fpn_fast_s42.json` (use `configs/v1_fpn_s42.json` only when reproducing the legacy `bs=6` baseline)
   - Write outputs to the centralized runs folder on `H:` so removing a worktree never deletes trained weights:
     ```powershell
     C:\Users\bjy\.conda\envs\py310-rpf\python.exe -m b1_uniattn.train `
-      --config configs/v1_fpn_s42.json `
-      --output H:\code_space\b1-uniattn\runs\<exp_name>
+      --config configs/v1_fpn_fast_s42.json `
+      --output H:\code_space\b1-uniattn\runs\<exp_name> `
+      --below-normal
     ```
 - **Target B — Remote Server `exp_3090` (RTX 3090, passwordless SSH)**:
-  - Config: `configs/v1_fpn_s42_3090.json`
+  - Default config: `configs/v1_fpn_fast_s42_3090.json` (default of `scripts/remote.ps1`; pass `-Config configs/v1_fpn_s42_3090.json` or `-SeedPair -Legacy` for the legacy `bs=6` baseline)
   - Store every remote run under `/root/data-fs/b1-uniattn/runs/<exp_name>/`. This includes raw and EMA checkpoints, best weights, snapshots, metrics, validation files, and final evaluation results. Store launcher logs under `/root/data-fs/b1-uniattn/runs/_logs/`.
   - For standalone inference or evaluation, pass `--output /root/data-fs/b1-uniattn/runs/<exp_name>/inference/<evaluation_name>`. Use this directory for predicted poses, reports, and visualizations as well.
   - Keep the remote repository and its worktrees for source code only. Use the same data-fs output paths for manual launches.
   - Commit all changes first, then launch via `scripts/remote.ps1` (auto-pushes to `origin`, creates an isolated commit worktree on the server, and starts a detached `screen` session):
     ```powershell
-    .\scripts\remote.ps1 run <exp_name> -Config configs/v1_fpn_s42_3090.json
+    .\scripts\remote.ps1 run <exp_name> -ExtraArgs @("--below-normal")
+    .\scripts\remote.ps1 run <exp_name> -SeedPair   # runs v1_fpn_fast s42 then s43
     .\scripts\remote.ps1 status <exp_name>
     .\scripts\remote.ps1 pull <exp_name>   # pulls lightweight metrics/logs to runs_remote/<exp_name>/
     .\scripts\remote.ps1 stop <exp_name>
     ```
-- **Smoke first**: After model architecture, loss, or data pipeline changes, run a 1-epoch smoke check (`--stop-epoch 1` locally, or `-ExtraArgs @("--stop-epoch", "1")` remotely) before starting a full 250-epoch run.
+  - For full-convergence delivery (`350 ep Stable + 50 ep WSD, floor=0.01`, ~7.8 h, verified `EMA4 = 2.180 mm`), omit `lr_schedule` (or set `"decay_steps": 0`) to train Stable to ep350, then launch `--cooldown-from .../snapshots/epoch0350_state.pt --decay-epochs 50 --decay-floor 0.01 --below-normal`.
+- **Smoke first**: After model architecture, loss, or data pipeline changes, run a 1-epoch smoke check (`--stop-epoch 1` locally, or `-ExtraArgs @("--stop-epoch", "1", "--below-normal")` remotely) before starting a full 230-epoch run.
 
 ## 4. Multi-Agent Collaboration (`notes/`)
 - Use the gitignored `notes/` directory inside the current worktree as the shared blackboard:
