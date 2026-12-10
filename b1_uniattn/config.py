@@ -63,6 +63,30 @@ def _validate_options(t, v):
             raise ValueError('Invalid decay floor')
 
 
+def _validate_pose_model(pose):
+    base_keys = frozenset(('d_model', 'depth', 'num_heads', 'ffn_dim'))
+    arch = pose.get('arch', 'dual_expert')
+    if arch == 'dual_expert':
+        keys = set(pose)
+        if not (base_keys <= keys <= (base_keys | {'arch'})):
+            raise ValueError(f'Invalid dual_expert pose_model keys: {sorted(keys)}')
+    elif arch == 'cross_attn_dit':
+        expected = base_keys | {'arch', 'adaln_cond', 'pose_self_attn'}
+        if set(pose) != expected:
+            raise ValueError(f'Invalid cross_attn_dit pose_model keys: {sorted(pose)}')
+        if pose['adaln_cond'] not in ('time', 'time_m'):
+            raise ValueError(f"Unsupported adaln_cond: {pose['adaln_cond']}")
+        if type(pose['pose_self_attn']) is not bool:
+            raise ValueError('pose_self_attn must be a boolean')
+    else:
+        raise ValueError(f'Unsupported pose_model arch: {arch}')
+    for name in base_keys:
+        if type(pose[name]) is not int or pose[name] < 1:
+            raise ValueError(f'{name} must be a positive integer')
+    if pose['d_model'] % pose['num_heads']:
+        raise ValueError('d_model must be divisible by num_heads')
+
+
 def model_config(config):
     """Read baseline checkpoint settings and current training settings alike."""
     cfg = dict(config)
@@ -83,6 +107,7 @@ def model_config(config):
         raise ValueError('Expected random encoder initialization')
     _validate_options(cfg['training'], cfg['validation'])
     pose.pop('pointnet', None)
+    _validate_pose_model(pose)
     return cfg | dict(encoder={'out_channels': channels}, pose_model=pose, uni_attn=attn)
 
 

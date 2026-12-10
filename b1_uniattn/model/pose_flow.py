@@ -200,3 +200,136 @@ class PoseFlow(nn.Module):
             time = torch.full((pose.shape[0],), step / n_steps, device=pose.device, dtype=pose.dtype)
             pose = pose + self(pose, time, m, g, q_pre) / n_steps
         return pose
+
+
+class CrossAttnDiTBlock(nn.Module):
+    """Unified-attention DiT block over static context [m, g] and dynamic pose tokens."""
+
+    def __init__(self, d_model: int, num_heads: int, ffn_dim: int) -> None:
+        super().__init__()
+        self.num_heads = num_heads
+        self.norm = nn.LayerNorm(d_model, elementwise_affine=False, eps=1e-6)
+        linear = nn.Linear(d_model, 6 * d_model, bias=True)
+        with torch.no_grad():
+            for gate_idx in (2, 5):
+                start = gate_idx * d_model
+                linear.weight[start : start + d_model].zero_()
+                linear.bias[start : start + d_model].zero_()
+        self.adaln = nn.Sequential(nn.SiLU(), linear)
+        self.ctx_kv = ConditionKV(d_model, num_heads)
+        self.q_proj = nn.Linear(d_model, d_model, bias=False)
+        self.k_proj = nn.Linear(d_model, d_model, bias=False)
+        self.v_proj = nn.Linear(d_model, d_model, bias=False)
+        self.out_proj = nn.Linear(d_model, d_model, bias=False)
+        self.ffn = GatedFFN(d_model, ffn_dim)
+
+    def project_context(self, ctx: Tensor) -> tuple[Tensor, Tensor]:
+        return self.ctx_kv.project_kv(ctx)
+
+    def forward(self, pose: Tensor, cond: Tensor, ctx_kv: tuple[Tensor, Tensor], mask: Tensor) -> Tensor:
+        sa, ba, ga, sf, bf, gf = self.adaln(cond).chunk(6, dim=-1)
+        h = (1 + sa) * self.norm(pose) + ba
+        q = _split_heads(self.q_proj(h), self.num_heads)
+        k = torch.cat((ctx_kv[0], _split_heads(self.k_proj(h), self.num_heads)), dim=2)
+        v = torch.cat((ctx_kv[1], _split_heads(self.v_proj(h), self.num_heads)), dim=2)
+        attended = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+        pose = pose + ga * self.out_proj(_merge_heads(attended))
+        h = (1 + sf) * self.norm(pose) + bf
+        return pose + gf * self.ffn(h)
+
+
+class CrossAttnPoseFlow(nn.Module):
+    """Static-context unified-attention DiT for 5-vertebra pose flow matching."""
+
+    def __init__(
+        self,
+        d_model: int,
+        depth: int,
+        num_heads: int,
+        ffn_dim: int,
+        adaln_cond: str = 'time',
+        pose_self_attn: bool = False,
+    ) -> None:
+        super().__init__()
+        if d_model < 1 or depth < 1 or num_heads < 1 or ffn_dim < 1 or d_model % num_heads:
+            raise ValueError('Expected matching pose and cue widths and valid depth/heads')
+        if adaln_cond not in ('time', 'time_m'):
+            raise ValueError(f'Unsupported adaln_cond: {adaln_cond}')
+        if type(pose_self_attn) is not bool:
+            raise ValueError('pose_self_attn must be a boolean')
+        self.d_model = d_model
+        self.depth = depth
+        self.adaln_cond = adaln_cond
+        self.pose_self_attn = pose_self_attn
+        self.vertebra_embedding = nn.Parameter(torch.empty(5, d_model))
+        self.cond_type_embedding = nn.Parameter(torch.empty(6, d_model))
+        nn.init.normal_(self.vertebra_embedding, std=0.02)
+        nn.init.normal_(self.cond_type_embedding, std=0.02)
+        self.pose_in = nn.Sequential(nn.Linear(18, d_model), nn.SiLU(), nn.Linear(d_model, d_model))
+        self.time_embedding = SinusoidalTimeEmbedding(d_model)
+        self.time_mlp = nn.Sequential(nn.Linear(d_model, d_model), nn.SiLU(), nn.Linear(d_model, d_model))
+        if adaln_cond == 'time_m':
+            self.cond_m_proj = nn.Linear(d_model, d_model, bias=False)
+        self.blocks = nn.ModuleList([
+            CrossAttnDiTBlock(d_model, num_heads, ffn_dim)
+            for _ in range(depth)
+        ])
+        self.final_norm = RMSNorm(d_model)
+        self.velocity_out = nn.Linear(d_model, 9)
+        mask = torch.ones(5, 11, dtype=torch.bool)
+        if not pose_self_attn:
+            mask[:, 6:] = torch.eye(5, dtype=torch.bool)
+        self.register_buffer('attention_mask', mask, persistent=False)
+
+    def prepare_context(self, m: Tensor, g: Tensor) -> tuple[list[tuple[Tensor, Tensor]], Tensor | None]:
+        if m.ndim != 3 or m.shape[1:] != (5, self.d_model) or g.shape != (m.shape[0], self.d_model):
+            raise ValueError('Expected m [B,5,d_model], g [B,d_model]')
+        ctx = torch.cat((m, g[:, None]), dim=1) + self.cond_type_embedding[None]
+        kv = [block.project_context(ctx) for block in self.blocks]
+        static = self.cond_m_proj(m) if self.adaln_cond == 'time_m' else None
+        return kv, static
+
+    def _step(
+        self,
+        x_t: Tensor,
+        t: Tensor,
+        q_pre: Tensor,
+        kv: list[tuple[Tensor, Tensor]],
+        static: Tensor | None,
+    ) -> Tensor:
+        if x_t.ndim != 3 or x_t.shape[1:] != (5, 9):
+            raise ValueError('Expected pose [B,5,9] and time [B]')
+        if q_pre.shape != x_t.shape:
+            raise ValueError('Invalid pre pose condition')
+        if t.shape != (x_t.shape[0],):
+            raise ValueError('Expected one time per batch item')
+        pose = self.pose_in(torch.cat((x_t, q_pre), dim=-1)) + self.vertebra_embedding[None]
+        cond = self.time_mlp(self.time_embedding(t).to(x_t.dtype))[:, None]
+        if static is not None:
+            cond = cond + static
+        for block, block_kv in zip(self.blocks, kv):
+            pose = block(pose, cond, block_kv, self.attention_mask)
+        return self.velocity_out(self.final_norm(pose))
+
+    def forward(self, x_t: Tensor, t: Tensor, m: Tensor, g: Tensor, q_pre: Tensor) -> Tensor:
+        kv, static = self.prepare_context(m, g)
+        return self._step(x_t, t, q_pre, kv, static)
+
+    @torch.no_grad()
+    def integrate(self, x0: Tensor, m: Tensor, g: Tensor, q_pre: Tensor, n_steps: int = 10) -> Tensor:
+        if not isinstance(n_steps, int) or n_steps < 1:
+            raise ValueError('n_steps must be a positive integer')
+        kv, static = self.prepare_context(m, g)
+        pose = x0.clone()
+        for step in range(n_steps):
+            time = torch.full((pose.shape[0],), step / n_steps, device=pose.device, dtype=pose.dtype)
+            pose = pose + self._step(pose, time, q_pre, kv, static) / n_steps
+        return pose
+
+
+def build_pose_flow(*, arch: str = 'dual_expert', **kwargs) -> nn.Module:
+    if arch == 'dual_expert':
+        return PoseFlow(**kwargs)
+    if arch == 'cross_attn_dit':
+        return CrossAttnPoseFlow(**kwargs)
+    raise ValueError(f'Unknown pose_model arch: {arch}')

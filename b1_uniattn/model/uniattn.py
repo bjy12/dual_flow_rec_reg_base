@@ -7,7 +7,7 @@ from ..geometry import project_cloud
 from ..pose_codec import frame_from_q, motion_from_frame, rotation_error_rad
 from .condition import UniAttnCondition
 from .encoder import FPNDRREncoder
-from .pose_flow import PoseFlow
+from .pose_flow import build_pose_flow
 
 
 class UniAttnModel(nn.Module):
@@ -21,7 +21,7 @@ class UniAttnModel(nn.Module):
         self.delta = config['data']['delta']
         self.encoder = FPNDRREncoder(config['encoder']['out_channels'])
         self.condition = UniAttnCondition(**config['uni_attn'])
-        self.pose_flow = PoseFlow(**config['pose_model'])
+        self.pose_flow = build_pose_flow(**config['pose_model'])
 
     def encode(self, batch):
         pre, intra = batch['pre_drr_ap'], batch['intra_drr_ap']

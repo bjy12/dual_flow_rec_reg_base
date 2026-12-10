@@ -1,0 +1,134 @@
+{
+  "model_type": "b1_uni_attn_v1",
+  "data": {
+    "root": "/root/data-tmp/tissue_paired_data/tissue_paired_v3_canonical_t25_r7_dso800_lps_frames_precenter_rms_v1",
+    "delta": 0.2,
+    "drr_intensity_max": 0.095,
+    "mass_pointcloud_root": "/root/data-tmp/tissue_paired_data/tissue_paired_v3_canonical_t25_r7_dso800_pre_mass_pointcloud_v1"
+  },
+  "encoder": {
+    "out_channels": 128
+  },
+  "pose_model": {
+    "arch": "cross_attn_dit",
+    "d_model": 128,
+    "depth": 4,
+    "num_heads": 4,
+    "ffn_dim": 512,
+    "adaln_cond": "time_m",
+    "pose_self_attn": true
+  },
+  "loss_weights": {
+    "pose_fm": 1,
+    "geo": 0.02
+  },
+  "training": {
+    "epochs": 230,
+    "batch_size": 12,
+    "num_workers": 4,
+    "learning_rate": 0.00014,
+    "weight_decay": 0,
+    "warmup_steps": 500,
+    "grad_clip": 1,
+    "seed": 42,
+    "validation_seed": 2026,
+    "cpu_threads": 4,
+    "precision": "fp32",
+    "output_dir": "/root/data-fs/b1-uniattn/runs/v1_fpn_fast_a2_sa_s42",
+    "snapshot_every_epochs": 10,
+    "ema_decay": 0.998,
+    "allow_tf32": true,
+    "fused_adamw": true,
+    "persistent_workers": true,
+    "prefetch_factor": 2,
+    "state_snapshot_every_epochs": 10,
+    "lr_schedule": {
+      "type": "wsd",
+      "decay_start": 111000,
+      "decay_steps": 16650,
+      "floor": 0.01
+    }
+  },
+  "validation": {
+    "first_epoch": 80,
+    "interim_case_count": null,
+    "every_epochs": 10,
+    "pose_steps": 4,
+    "log_steps": [
+      2,
+      4
+    ],
+    "final_steps": [
+      2,
+      4
+    ],
+    "val_batch_size": 32,
+    "interim_eval_raw": false
+  },
+  "geometry": {
+    "projector": {
+      "mode": "cone",
+      "DSD": 1100,
+      "DSO": 800,
+      "nDetector": [
+        256,
+        256
+      ],
+      "dDetector": [
+        1.3,
+        1.3
+      ],
+      "offOrigin": [
+        0,
+        0,
+        0
+      ],
+      "offDetector": [
+        0,
+        0
+      ],
+      "angle_degrees": 90,
+      "rotDetector": [
+        0,
+        0,
+        0
+      ],
+      "COR": 0
+    }
+  },
+  "uni_attn": {
+    "num_points": 32,
+    "grid": 64,
+    "patch_size": 4,
+    "dim": 128,
+    "depth": 6,
+    "num_heads": 4,
+    "mlp_ratio": 4,
+    "rope_pair_split_per_head": [
+      [
+        8,
+        8,
+        0
+      ],
+      [
+        8,
+        8,
+        0
+      ],
+      [
+        6,
+        6,
+        4
+      ],
+      [
+        6,
+        6,
+        4
+      ]
+    ],
+    "depth_min_mm": 5,
+    "depth_span_mm": 160,
+    "out_dim": 128,
+    "layer_norm_eps": 1e-06
+  }
+}

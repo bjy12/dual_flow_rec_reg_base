@@ -12,6 +12,8 @@ param(
     [string]$RemotePython = "/root/miniconda3/envs/py310-rpf/bin/python",
     [string[]]$ExtraArgs = @(),
     [switch]$SeedPair,
+    [switch]$Ablations,
+    [switch]$Demo,
     [switch]$Fast,
     [switch]$Legacy
 )
@@ -38,6 +40,10 @@ $SessionName = "b1_$ExpName"
 
 switch ($Action) {
     "run" {
+        if ($Demo -and -not $Ablations) { throw '-Demo requires -Ablations.' }
+        if ($Ablations -and ($SeedPair -or $Fast -or $Legacy -or $ExtraArgs -or $PSBoundParameters.ContainsKey('Config'))) {
+            throw '-Ablations selects all four s42 configurations. Only -Demo may shorten the run.'
+        }
         $dirty = git -C $RepoRoot status --porcelain
         if ($LASTEXITCODE -ne 0) { throw "git status failed" }
         if ($dirty) {
@@ -58,7 +64,11 @@ switch ($Action) {
         if ($Fast -and $Legacy) {
             throw 'Cannot combine -Fast and -Legacy.'
         }
-        if ($SeedPair) {
+        if ($Ablations) {
+            $Config = 'configs/v1_fpn_fast_{a1_nosa,a2_nosa,a1_sa,a2_sa}_s42_3090.json'
+            $trainArgs = 'scripts/train_ablation.py'
+            if ($Demo) { $trainArgs += " --demo '$ExpName'" }
+        } elseif ($SeedPair) {
             if ($ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
                 throw 'SeedPair uses both server configs with their full training schedules.'
             }
