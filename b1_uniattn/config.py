@@ -74,7 +74,7 @@ def _validate_pose_model(pose):
         expected = base_keys | {'arch', 'adaln_cond', 'pose_self_attn'}
         if set(pose) != expected:
             raise ValueError(f'Invalid cross_attn_dit pose_model keys: {sorted(pose)}')
-        if pose['adaln_cond'] not in ('time', 'time_m'):
+        if pose['adaln_cond'] not in ('time', 'time_m', 'time_m_g'):
             raise ValueError(f"Unsupported adaln_cond: {pose['adaln_cond']}")
         if type(pose['pose_self_attn']) is not bool:
             raise ValueError('pose_self_attn must be a boolean')
@@ -85,6 +85,47 @@ def _validate_pose_model(pose):
             raise ValueError(f'{name} must be a positive integer')
     if pose['d_model'] % pose['num_heads']:
         raise ValueError('d_model must be divisible by num_heads')
+
+
+def _validate_aux(cfg):
+    has_aux = 'aux_head' in cfg
+    weights = cfg['loss_weights']
+    if has_aux:
+        head = cfg['aux_head']
+        if (not isinstance(head, dict) or set(head) != {'hidden_dim'}
+                or type(head['hidden_dim']) is not int or head['hidden_dim'] < 1):
+            raise ValueError('aux_head requires a positive integer hidden_dim')
+        value = weights.get('aux')
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError('aux_head requires a positive finite loss_weights.aux')
+    elif 'aux' in weights:
+        raise ValueError('loss_weights.aux requires aux_head')
+
+    source = cfg.get('flow_source', {'type': 'gaussian'})
+    if not isinstance(source, dict) or source.get('type') not in ('gaussian', 'aux_structured'):
+        raise ValueError('Unknown flow source')
+    if source['type'] == 'aux_structured':
+        if not has_aux or cfg['pose_model'].get('arch') != 'cross_attn_dit':
+            raise ValueError('aux_structured requires aux_head and cross_attn_dit')
+        if set(source) != {'type', 'global_mm', 'local_mm', 'rotation_deg'}:
+            raise ValueError('Invalid aux_structured parameters')
+        for key in ('global_mm', 'local_mm'):
+            if not isinstance(source[key], list) or len(source[key]) != 3:
+                raise ValueError(f'{key} requires three LPS scales')
+        scales = [*source['global_mm'], *source['local_mm'], source['rotation_deg']]
+        if any(type(x) not in (int, float) or not math.isfinite(x) or x < 0 for x in scales) or not any(scales):
+            raise ValueError('Structured noise requires finite nonnegative scales and at least one positive scale')
+    elif set(source) != {'type'}:
+        raise ValueError('Gaussian flow source takes no parameters')
+
+    validation = cfg['validation']
+    main_steps = validation.get('pose_steps', 4)
+    if type(main_steps) is not int or main_steps < 1:
+        raise ValueError('pose_steps must be a positive integer')
+    for key in ('final_steps', 'log_steps'):
+        for steps in validation.get(key, ()):
+            if type(steps) is not int or steps < 0 or (steps == 0 and not has_aux):
+                raise ValueError(f'Invalid {key}: zero steps requires aux_head')
 
 
 def model_config(config):
@@ -108,6 +149,7 @@ def model_config(config):
     _validate_options(cfg['training'], cfg['validation'])
     pose.pop('pointnet', None)
     _validate_pose_model(pose)
+    _validate_aux(cfg)
     return cfg | dict(encoder={'out_channels': channels}, pose_model=pose, uni_attn=attn)
 
 

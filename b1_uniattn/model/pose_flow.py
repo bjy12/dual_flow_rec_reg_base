@@ -205,11 +205,11 @@ class PoseFlow(nn.Module):
 class CrossAttnDiTBlock(nn.Module):
     """Unified-attention DiT block over static context [m, g] and dynamic pose tokens."""
 
-    def __init__(self, d_model: int, num_heads: int, ffn_dim: int) -> None:
+    def __init__(self, d_model: int, num_heads: int, ffn_dim: int, cond_dim: int | None = None) -> None:
         super().__init__()
         self.num_heads = num_heads
         self.norm = nn.LayerNorm(d_model, elementwise_affine=False, eps=1e-6)
-        linear = nn.Linear(d_model, 6 * d_model, bias=True)
+        linear = nn.Linear(d_model if cond_dim is None else cond_dim, 6 * d_model, bias=True)
         with torch.no_grad():
             for gate_idx in (2, 5):
                 start = gate_idx * d_model
@@ -253,7 +253,7 @@ class CrossAttnPoseFlow(nn.Module):
         super().__init__()
         if d_model < 1 or depth < 1 or num_heads < 1 or ffn_dim < 1 or d_model % num_heads:
             raise ValueError('Expected matching pose and cue widths and valid depth/heads')
-        if adaln_cond not in ('time', 'time_m'):
+        if adaln_cond not in ('time', 'time_m', 'time_m_g'):
             raise ValueError(f'Unsupported adaln_cond: {adaln_cond}')
         if type(pose_self_attn) is not bool:
             raise ValueError('pose_self_attn must be a boolean')
@@ -270,8 +270,9 @@ class CrossAttnPoseFlow(nn.Module):
         self.time_mlp = nn.Sequential(nn.Linear(d_model, d_model), nn.SiLU(), nn.Linear(d_model, d_model))
         if adaln_cond == 'time_m':
             self.cond_m_proj = nn.Linear(d_model, d_model, bias=False)
+        cond_dim = 3 * d_model if adaln_cond == 'time_m_g' else d_model
         self.blocks = nn.ModuleList([
-            CrossAttnDiTBlock(d_model, num_heads, ffn_dim)
+            CrossAttnDiTBlock(d_model, num_heads, ffn_dim, cond_dim)
             for _ in range(depth)
         ])
         self.final_norm = RMSNorm(d_model)
@@ -287,6 +288,8 @@ class CrossAttnPoseFlow(nn.Module):
         ctx = torch.cat((m, g[:, None]), dim=1) + self.cond_type_embedding[None]
         kv = [block.project_context(ctx) for block in self.blocks]
         static = self.cond_m_proj(m) if self.adaln_cond == 'time_m' else None
+        if self.adaln_cond == 'time_m_g':
+            static = torch.cat((m, g[:, None].expand_as(m)), dim=-1)
         return kv, static
 
     def _step(
@@ -305,7 +308,9 @@ class CrossAttnPoseFlow(nn.Module):
             raise ValueError('Expected one time per batch item')
         pose = self.pose_in(torch.cat((x_t, q_pre), dim=-1)) + self.vertebra_embedding[None]
         cond = self.time_mlp(self.time_embedding(t).to(x_t.dtype))[:, None]
-        if static is not None:
+        if self.adaln_cond == 'time_m_g':
+            cond = torch.cat((cond.expand(-1, 5, -1), static), dim=-1)
+        elif static is not None:
             cond = cond + static
         for block, block_kv in zip(self.blocks, kv):
             pose = block(pose, cond, block_kv, self.attention_mask)

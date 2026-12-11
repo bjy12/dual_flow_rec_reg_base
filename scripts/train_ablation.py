@@ -1,6 +1,7 @@
-"""Train the four s42 pose variants on exp_3090, serially or in two pairs."""
+"""Train selected s42 pose variants on exp_3090, serially or two at a time."""
 import argparse
 import json
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -35,12 +36,19 @@ def main():
     parser.add_argument("--demo", metavar="RUN_NAME",
                         help="Run one epoch per variant in separate demo directories")
     parser.add_argument("--parallel-pairs", action="store_true",
-                        help="Train A1/A2-noSA together, then A1/A2-SA together")
+                        help="Train consecutive pairs of selected variants together")
+    parser.add_argument("--variants", default="a1_nosa,a2_nosa,a1_sa,a2_sa",
+                        help="Comma-separated pose variants in launch order")
     args = parser.parse_args()
+    variants = args.variants.split(",")
+    if len(variants) != len(set(variants)) or any(not re.fullmatch(r"[a-z0-9_]+", v) for v in variants):
+        parser.error("Expected unique comma-separated variant names")
     root = Path(__file__).resolve().parents[1]
     jobs = []
-    for variant in ("a1_nosa", "a2_nosa", "a1_sa", "a2_sa"):
+    for variant in variants:
         config = root / "configs" / f"v1_fpn_fast_{variant}_s42_3090.json"
+        if not config.is_file():
+            parser.error(f"Missing config: {config}")
         settings = json.loads(config.read_text(encoding="utf-8"))
         output = Path(settings["training"]["output_dir"])
         logs = output.parent / "_logs"

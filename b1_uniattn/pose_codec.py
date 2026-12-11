@@ -38,6 +38,24 @@ def decode(q, delta=0.2, eps=1e-6):
     return a, torch.stack((x, y, z), dim=-1), short_x | short_y
 
 
+def so3_exp(omega):
+    """World-frame rotation vector (radians) to a rotation matrix."""
+    x, y, z = omega.unbind(-1)
+    zero = torch.zeros_like(x)
+    skew = torch.stack((zero, -z, y, z, zero, -x, -y, x, zero), -1).unflatten(-1, (3, 3))
+    angle = omega.norm(dim=-1)[..., None, None]
+    eye = torch.eye(3, device=omega.device, dtype=omega.dtype)
+    first = torch.sinc(angle / math.pi)
+    second = 0.5 * torch.sinc(angle / (2 * math.pi)).square()
+    return eye + first * skew + second * (skew @ skew)
+
+
+def perturb_q(q, shift, rotvec, delta=0.2):
+    """Apply a normalized translation and a world-frame rotation about the anchor."""
+    position, rotation, invalid = decode(q, delta)
+    return encode(position + shift, so3_exp(rotvec) @ rotation, delta), invalid
+
+
 def frame_from_q(q, origin, scale, delta=0.2):
     position, rotation, invalid = decode(q, delta)
     frame = torch.eye(4, device=q.device, dtype=q.dtype).expand(*q.shape[:-1], 4, 4).clone()

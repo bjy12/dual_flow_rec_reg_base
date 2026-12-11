@@ -112,7 +112,8 @@ def evaluate(model, dataset, device, steps, seed, output, indices=None, selectio
                         print(f'Evaluation {len(rows)}/{len(indices)} steps={steps}', flush=True)
         if len(rows) != len(indices):
             raise ValueError('Incomplete evaluation population')
-        summary = dict(num_samples=len(rows), pose_steps=steps, source='standard_gaussian', seed=seed,
+        source = model.source_label(steps) if hasattr(model, 'source_label') else 'standard_gaussian'
+        summary = dict(num_samples=len(rows), pose_steps=steps, source=source, seed=seed,
                        eval_batch_size=batch_size, inference_ms_per_batch=distribution(batch_times),
                        inference_ms_semantics='latency_ms' if batch_size == 1 else 'amortized_throughput_ms',
                        normalization=dataset.normalization,
@@ -150,8 +151,8 @@ def main():
     parser.add_argument('--index', type=int, help='Predict a single sample and save its pose matrices')
     args = parser.parse_args()
     paths = [args.output / f'{args.split}_{step}steps.json' for step in args.steps]
-    if min(args.steps) < 1 or len(set(paths)) != len(paths) or any(p.exists() for p in paths):
-        parser.error('Expected unique positive steps and new output files')
+    if min(args.steps) < 0 or len(set(paths)) != len(paths) or any(p.exists() for p in paths):
+        parser.error('Expected unique nonnegative steps and new output files')
     device = torch.device(args.device)
     checkpoint = args.checkpoint
     if checkpoint.is_dir():
@@ -159,6 +160,8 @@ def main():
     elif args.role:
         parser.error('--role requires a run directory')
     model, cfg = load_model(checkpoint, device, args.asset_root)
+    if 0 in args.steps and model.aux_head is None:
+        parser.error('steps=0 requires a checkpoint with aux_head')
     data = UniAttnDataset.from_config(cfg, split=args.split, evaluation=True)
     if args.index is not None and not 0 <= args.index < len(data):
         parser.error('--index outside the split')

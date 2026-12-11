@@ -16,7 +16,8 @@ param(
     [switch]$ParallelPairs,
     [switch]$Demo,
     [switch]$Fast,
-    [switch]$Legacy
+    [switch]$Legacy,
+    [string[]]$Variants
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +37,13 @@ if ($ExpName -and $ExpName -notmatch '^[A-Za-z0-9._-]+$') {
     throw "ExpName must contain only letters, digits, '.', '_', or '-'."
 }
 
+$variantList = $null
+if ($PSBoundParameters.ContainsKey('Variants')) {
+    $variantList = ($Variants -join ',')
+    if ($Action -ne 'run' -or -not $Ablations -or $variantList -cnotmatch '^[a-z0-9_]+(,[a-z0-9_]+)*$') {
+        throw '-Variants requires run -Ablations and comma-separated variant names.'
+    }
+}
 $RemoteRuns = "/root/data-fs/b1-uniattn/runs"
 $SessionName = "b1_$ExpName"
 
@@ -44,7 +52,7 @@ switch ($Action) {
         if ($Demo -and -not $Ablations) { throw '-Demo requires -Ablations.' }
         if ($ParallelPairs -and -not $Ablations) { throw '-ParallelPairs requires -Ablations.' }
         if ($Ablations -and ($SeedPair -or $Fast -or $Legacy -or $ExtraArgs -or $PSBoundParameters.ContainsKey('Config'))) {
-            throw '-Ablations selects all four s42 configurations. Only -Demo may shorten the run.'
+            throw '-Ablations selects s42 ablation configurations. Only -Demo may shorten the run.'
         }
         $dirty = git -C $RepoRoot status --porcelain
         if ($LASTEXITCODE -ne 0) { throw "git status failed" }
@@ -69,6 +77,10 @@ switch ($Action) {
         if ($Ablations) {
             $Config = 'configs/v1_fpn_fast_{a1_nosa,a2_nosa,a1_sa,a2_sa}_s42_3090.json'
             $trainArgs = 'scripts/train_ablation.py'
+            if ($variantList) {
+                $Config = "configs/v1_fpn_fast_{${variantList}}_s42_3090.json"
+                $trainArgs += " --variants '$variantList'"
+            }
             if ($ParallelPairs) { $trainArgs += ' --parallel-pairs' }
             if ($Demo) { $trainArgs += " --demo '$ExpName'" }
         } elseif ($SeedPair) {
