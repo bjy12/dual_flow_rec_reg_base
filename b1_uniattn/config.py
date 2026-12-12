@@ -10,7 +10,7 @@ TRAINING_KEYS = frozenset((
     'epochs', 'batch_size', 'num_workers', 'learning_rate', 'weight_decay', 'warmup_steps', 'grad_clip',
     'seed', 'validation_seed', 'cpu_threads', 'precision', 'output_dir', 'snapshot_every_epochs', 'ema_decay',
     'allow_tf32', 'fused_adamw', 'persistent_workers', 'prefetch_factor', 'state_snapshot_every_epochs',
-    'lr_schedule'))
+    'lr_schedule', 'time_sampling'))
 VALIDATION_KEYS = frozenset((
     'first_epoch', 'interim_case_count', 'every_epochs', 'pose_steps', 'log_steps', 'final_steps',
     'val_batch_size', 'interim_eval_raw'))
@@ -49,6 +49,8 @@ def _validate_options(t, v):
             raise ValueError(f'{name} must be a positive integer')
     if (t.get('persistent_workers') or t.get('prefetch_factor') is not None) and t['num_workers'] <= 0:
         raise ValueError('Worker options require num_workers > 0')
+    if t.get('time_sampling', 'uniform') not in ('uniform', 'pi0_low_t'):
+        raise ValueError('Unsupported training time_sampling')
     if 'lr_schedule' in t:
         schedule = t['lr_schedule']
         if (not isinstance(schedule, dict) or set(schedule) != {'type', 'decay_start', 'decay_steps', 'floor'}

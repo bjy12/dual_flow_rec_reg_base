@@ -10,6 +10,16 @@ from .encoder import FPNDRREncoder
 from .pose_flow import build_pose_flow
 
 
+def sample_flow_time(batch_size, device, sampling):
+    u = torch.rand(batch_size, 1, 1, device=device)
+    if sampling == 'uniform':
+        return u
+    if sampling == 'pi0_low_t':
+        # Noise at t=0. Inverse CDF of Beta(1, 1.5), scaled to [0, 0.999].
+        return 0.999 * (1 - (1 - u).pow(2 / 3))
+    raise ValueError(f'Unsupported training time_sampling: {sampling}')
+
+
 class UniAttnModel(nn.Module):
     condition_keys = ('pre_drr_ap', 'intra_drr_ap', 'q_pre',
                       'frame_pre_lps', 'normalization_origin_mm', 'normalization_scale_mm',
@@ -45,7 +55,8 @@ class UniAttnModel(nn.Module):
         m, g = self.encode(batch)
         target = batch['q_intra']
         source = torch.randn_like(target)
-        time = torch.rand(len(target), 1, 1, device=target.device)
+        time = sample_flow_time(len(target), target.device,
+                                self.config['training'].get('time_sampling', 'uniform'))
         state = (1-time) * source + time * target
         velocity = self.pose_flow(state, time.flatten(), m, g, batch['q_pre'])
         fm = (velocity - (target-source)).square().mean()
