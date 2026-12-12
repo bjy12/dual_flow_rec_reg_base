@@ -21,7 +21,8 @@ class UniAttnModel(nn.Module):
         self.delta = config['data']['delta']
         self.encoder = FPNDRREncoder(config['encoder']['out_channels'])
         self.condition = UniAttnCondition(**config['uni_attn'])
-        self.pose_flow = build_pose_flow(**config['pose_model'])
+        self.direct_regression = config['pose_model'].get('arch') == 'direct_regression'
+        self.pose_flow = None if self.direct_regression else build_pose_flow(**config['pose_model'])
 
         self.aux_head = None
         if 'aux_head' in config:
@@ -32,7 +33,7 @@ class UniAttnModel(nn.Module):
             nn.init.zeros_(self.aux_head[-1].weight)
             nn.init.zeros_(self.aux_head[-1].bias)
         source = config.get('flow_source', {'type': 'gaussian'})
-        self.source_type = source['type']
+        self.source_type = 'direct_regression' if self.direct_regression else source['type']
         if self.source_type == 'aux_structured':
             self.global_mm = tuple(source['global_mm'])
             self.local_mm = tuple(source['local_mm'])
@@ -50,6 +51,8 @@ class UniAttnModel(nn.Module):
         return q
 
     def source_label(self, steps):
+        if self.direct_regression:
+            return 'direct_regression'
         if steps == 0:
             return 'aux_direct'
         return 'aux_structured' if self.source_type == 'aux_structured' else 'standard_gaussian'
@@ -72,8 +75,26 @@ class UniAttnModel(nn.Module):
                     pose_matrices=motion_from_frame(frame, batch['frame_pre_lps']),
                     degenerate=invalid)
 
+    def forward_direct(self, batch, m, g):
+        q_pred = self.aux_pose(m, g, batch['q_pre'])
+        residual = q_pred - batch['q_intra']
+        pose_mse = residual.square().mean()
+        centroid_mm = (residual[..., :3].detach().norm(dim=-1)
+                       * batch['normalization_scale_mm'][:, None]).mean()
+        weights = self.config['loss_weights']
+        # R0 records the same rotation diagnostics as R1 without optimizing them.
+        prediction = self.decode_prediction(q_pred if weights['geo'] else q_pred.detach(), batch)
+        geo = rotation_error_rad(prediction['pose_matrices'], batch['object_t_matrix']).mean().rad2deg()
+        loss = weights['pose_mse'] * pose_mse
+        if weights['geo'] > 0:
+            loss = loss + weights['geo'] * geo
+        return dict(loss=loss, pose_mse=pose_mse, geo=geo.detach(), centroid_mm=centroid_mm,
+                    degenerate_fraction=prediction['degenerate'].float().mean())
+
     def forward(self, batch):
         m, g = self.encode(batch)
+        if self.direct_regression:
+            return self.forward_direct(batch, m, g)
         target = batch['q_intra']
         source = torch.randn_like(target)
         extra = {}
@@ -104,6 +125,8 @@ class UniAttnModel(nn.Module):
             raise ValueError('Call eval() before inference')
         if type(pose_steps) is not int or pose_steps < 0:
             raise ValueError('pose_steps must be a nonnegative integer')
+        if self.direct_regression and pose_steps != 0:
+            raise ValueError('Direct regression requires pose_steps=0')
         m, g = self.encode(batch)
         if pose_steps == 0:
             if self.aux_head is None:

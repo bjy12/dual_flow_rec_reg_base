@@ -64,6 +64,7 @@ def evaluate(model, dataset, device, steps, seed, output, indices=None, selectio
     indices = list(range(len(dataset))) if indices is None else list(indices)
     if not indices:
         raise ValueError('Empty evaluation population')
+    direct = getattr(model, 'direct_regression', False)
     was_training = model.training
     model.eval()
     # manual_seed also reseeds every initialized CUDA generator. Fork them all then, but do not
@@ -80,7 +81,7 @@ def evaluate(model, dataset, device, steps, seed, output, indices=None, selectio
                     raise ValueError('Evaluation dataset indices differ')
                 batch = to_device({k: v for k, v in samples.items() if torch.is_tensor(v)},
                                   device, non_blocking=bool(num_workers and device.type == 'cuda'))
-                noise = _make_batch_noise(chunk, seed, batch['q_pre'].shape[1:], device)
+                noise = None if direct else _make_batch_noise(chunk, seed, batch['q_pre'].shape[1:], device)
                 if device.type == 'cuda':
                     torch.cuda.synchronize(device)
                 start = time.perf_counter()
@@ -101,7 +102,8 @@ def evaluate(model, dataset, device, steps, seed, output, indices=None, selectio
                 centroid = delta.norm(dim=-1)
                 angle = torch.rad2deg(rotation_error_rad(predicted, target))
                 for j, index in enumerate(chunk):
-                    rows.append(dict(sample_uid=samples['sample_uid'][j], dataset_index=index, seed=seed+index,
+                    rows.append(dict(sample_uid=samples['sample_uid'][j], dataset_index=index,
+                                     seed=None if direct else seed+index,
                                      point_tre_mm=float(tre[j].mean()), baseline_tre_mm=float(baseline[j].mean()),
                                      per_vertebra_tre_mm=tre[j].tolist(), centroid_error_mm=centroid[j].tolist(),
                                      centroid_delta_lps_mm=delta[j].tolist(), rotation_deg=angle[j].tolist(),
@@ -113,7 +115,7 @@ def evaluate(model, dataset, device, steps, seed, output, indices=None, selectio
         if len(rows) != len(indices):
             raise ValueError('Incomplete evaluation population')
         source = model.source_label(steps) if hasattr(model, 'source_label') else 'standard_gaussian'
-        summary = dict(num_samples=len(rows), pose_steps=steps, source=source, seed=seed,
+        summary = dict(num_samples=len(rows), pose_steps=steps, source=source, seed=None if direct else seed,
                        eval_batch_size=batch_size, inference_ms_per_batch=distribution(batch_times),
                        inference_ms_semantics='latency_ms' if batch_size == 1 else 'amortized_throughput_ms',
                        normalization=dataset.normalization,
@@ -141,7 +143,7 @@ def main():
     parser.add_argument('--role', choices=('last', 'best', 'ema', 'ema_best'),
                         help='Select weights when --checkpoint is a run directory')
     parser.add_argument('--split', default='validation', choices=('validation', 'test'))
-    parser.add_argument('--steps', nargs='+', type=int, default=[2, 4])
+    parser.add_argument('--steps', nargs='+', type=int, help='Defaults to 0 for direct regression, 2 4 for flow')
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--asset-root', type=Path, default=Path.cwd(),
@@ -150,9 +152,6 @@ def main():
     parser.add_argument('--num-workers', type=int, default=0)
     parser.add_argument('--index', type=int, help='Predict a single sample and save its pose matrices')
     args = parser.parse_args()
-    paths = [args.output / f'{args.split}_{step}steps.json' for step in args.steps]
-    if min(args.steps) < 0 or len(set(paths)) != len(paths) or any(p.exists() for p in paths):
-        parser.error('Expected unique nonnegative steps and new output files')
     device = torch.device(args.device)
     checkpoint = args.checkpoint
     if checkpoint.is_dir():
@@ -160,6 +159,13 @@ def main():
     elif args.role:
         parser.error('--role requires a run directory')
     model, cfg = load_model(checkpoint, device, args.asset_root)
+    if args.steps is None:
+        args.steps = [0] if model.direct_regression else [2, 4]
+    if model.direct_regression and args.steps != [0]:
+        parser.error('Direct regression requires --steps 0')
+    paths = [args.output / f'{args.split}_{step}steps.json' for step in args.steps]
+    if min(args.steps) < 0 or len(set(paths)) != len(paths) or any(p.exists() for p in paths):
+        parser.error('Expected unique nonnegative steps and new output files')
     if 0 in args.steps and model.aux_head is None:
         parser.error('steps=0 requires a checkpoint with aux_head')
     data = UniAttnDataset.from_config(cfg, split=args.split, evaluation=True)

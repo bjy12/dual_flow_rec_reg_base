@@ -66,6 +66,10 @@ def _validate_options(t, v):
 def _validate_pose_model(pose):
     base_keys = frozenset(('d_model', 'depth', 'num_heads', 'ffn_dim'))
     arch = pose.get('arch', 'dual_expert')
+    if arch == 'direct_regression':
+        if set(pose) != {'arch', 'd_model'} or type(pose['d_model']) is not int or pose['d_model'] < 1:
+            raise ValueError('direct_regression requires only arch and a positive integer d_model')
+        return
     if arch == 'dual_expert':
         keys = set(pose)
         if not (base_keys <= keys <= (base_keys | {'arch'})):
@@ -87,14 +91,36 @@ def _validate_pose_model(pose):
         raise ValueError('d_model must be divisible by num_heads')
 
 
+def _validate_head(head):
+    if (not isinstance(head, dict) or set(head) != {'hidden_dim'}
+            or type(head['hidden_dim']) is not int or head['hidden_dim'] < 1):
+        raise ValueError('aux_head requires a positive integer hidden_dim')
+
+
+def _validate_direct(cfg):
+    _validate_head(cfg.get('aux_head'))
+    if cfg['pose_model']['d_model'] != cfg['uni_attn']['out_dim']:
+        raise ValueError('Direct regression requires d_model == uni_attn.out_dim')
+    if 'flow_source' in cfg:
+        raise ValueError('Direct regression does not use flow_source')
+    weights = cfg['loss_weights']
+    if (not isinstance(weights, dict) or set(weights) != {'pose_mse', 'geo'}
+            or any(type(w) not in (int, float) or not math.isfinite(w) for w in weights.values())
+            or weights['pose_mse'] <= 0 or weights['geo'] < 0):
+        raise ValueError('Direct regression requires finite pose_mse > 0 and geo >= 0')
+    v = cfg['validation']
+    if type(v.get('pose_steps')) is not int or v['pose_steps'] != 0:
+        raise ValueError('Direct regression requires pose_steps=0')
+    for key in ('log_steps', 'final_steps'):
+        if v.get(key) != [0] or type(v[key][0]) is not int:
+            raise ValueError(f'Direct regression requires {key}=[0]')
+
+
 def _validate_aux(cfg):
     has_aux = 'aux_head' in cfg
     weights = cfg['loss_weights']
     if has_aux:
-        head = cfg['aux_head']
-        if (not isinstance(head, dict) or set(head) != {'hidden_dim'}
-                or type(head['hidden_dim']) is not int or head['hidden_dim'] < 1):
-            raise ValueError('aux_head requires a positive integer hidden_dim')
+        _validate_head(cfg['aux_head'])
         value = weights.get('aux')
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError('aux_head requires a positive finite loss_weights.aux')
@@ -147,9 +173,14 @@ def model_config(config):
     if cfg.pop('initialization', 'random') != 'random':
         raise ValueError('Expected random encoder initialization')
     _validate_options(cfg['training'], cfg['validation'])
-    pose.pop('pointnet', None)
+    direct = pose.get('arch') == 'direct_regression'
+    if not direct:
+        pose.pop('pointnet', None)
     _validate_pose_model(pose)
-    _validate_aux(cfg)
+    if direct:
+        _validate_direct(cfg)
+    else:
+        _validate_aux(cfg)
     return cfg | dict(encoder={'out_channels': channels}, pose_model=pose, uni_attn=attn)
 
 
