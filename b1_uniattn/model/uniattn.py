@@ -1,4 +1,5 @@
 import math
+from copy import deepcopy
 
 import torch
 from torch import nn
@@ -20,6 +21,15 @@ class UniAttnModel(nn.Module):
         self.config = config
         self.delta = config['data']['delta']
         self.encoder = FPNDRREncoder(config['encoder']['out_channels'])
+        self.sharing = config['encoder'].get('sharing', 'shared')
+        # Copy initial values, not parameter storage. Keep downstream initialization paired.
+        self.intra_encoder = None
+        if self.sharing == 'split_layer1':
+            self.intra_encoder = self.encoder.copy_through_layer1()
+        elif self.sharing == 'independent':
+            self.intra_encoder = deepcopy(self.encoder)
+        elif self.sharing != 'shared':
+            raise ValueError(f'Unsupported encoder sharing: {self.sharing}')
         self.condition = UniAttnCondition(**config['uni_attn'])
         self.direct_regression = config['pose_model'].get('arch') == 'direct_regression'
         self.pose_flow = None if self.direct_regression else build_pose_flow(**config['pose_model'])
@@ -57,11 +67,19 @@ class UniAttnModel(nn.Module):
             return 'aux_direct'
         return 'aux_structured' if self.source_type == 'aux_structured' else 'standard_gaussian'
 
-    def encode(self, batch):
-        pre, intra = batch['pre_drr_ap'], batch['intra_drr_ap']
+    def encode_images(self, pre, intra):
+        """Return separate pre/intra feature maps on the same stride-4 grid."""
         if pre.shape != intra.shape or pre.shape[1:] != (1, 256, 256):
             raise ValueError('Expected matching AP images [B,1,256,256]')
-        pre, intra = self.encoder(torch.cat((pre, intra))).chunk(2)
+        if self.sharing == 'shared':
+            return self.encoder(torch.cat((pre, intra))).chunk(2)
+        if self.sharing == 'split_layer1':
+            c1 = torch.cat((self.encoder.backbone[:5](pre), self.intra_encoder(intra)))
+            return self.encoder.forward_from_c1(c1).chunk(2)
+        return self.encoder(pre), self.intra_encoder(intra)
+
+    def encode(self, batch):
+        pre, intra = self.encode_images(batch['pre_drr_ap'], batch['intra_drr_ap'])
         local = batch['pre_mass_points'].float()
         renderer, pixels = project_cloud(local, batch['frame_pre_lps'][..., :3, 3].float(),
                                          batch['pre_spine_center'].float(), self.config['geometry']['projector'])

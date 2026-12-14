@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from torch import nn
 from torch.nn import functional as F
 from torchvision.models import resnet50
@@ -29,8 +31,18 @@ class FPNDRREncoder(nn.Module):
         self.smooth = neck_layer(out_channels, out_channels, 3)
         self.register_buffer('up_grid', upsampling_grid(), persistent=False)
 
-    def forward(self, images):
-        c1 = self.backbone[:5](images)
+    def copy_through_layer1(self):
+        """Copy only the stem and first ResNet stage, without consuming RNG."""
+        expected = (nn.Conv2d, nn.GroupNorm, nn.ReLU, nn.MaxPool2d, nn.Sequential, nn.Sequential)
+        if len(self.backbone) != len(expected) or not all(
+                isinstance(m, t) for m, t in zip(self.backbone, expected)):
+            raise ValueError('Unexpected ResNet stage layout for split_layer1')
+        return deepcopy(self.backbone[:5])
+
+    def forward_from_c1(self, c1):
         low = self.lat1(c1)
         high = aligned_up(self.lat2(self.backbone[5](c1)), self.up_grid)
         return F.gelu(self.smooth(F.gelu(low + high)))
+
+    def forward(self, images):
+        return self.forward_from_c1(self.backbone[:5](images))

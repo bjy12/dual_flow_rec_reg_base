@@ -18,8 +18,20 @@ from .model import UniAttnModel
 
 
 def validation_due(epoch, epochs, settings):
+    late = settings.get('late_schedule')
+    if late and epoch > late['after_epoch']:
+        return epoch == epochs or (epoch - late['after_epoch']) % late['every_epochs'] == 0
     first = settings.get('first_epoch', settings['every_epochs'])
     return epoch == epochs or (epoch >= first and (epoch - first) % settings['every_epochs'] == 0)
+
+
+def snapshots_due(epoch, training, validated):
+    """Periodic weight and state snapshots, optionally also at each validation."""
+    extra = validated and training.get('snapshot_on_validation', False)
+    weights = training['snapshot_every_epochs']
+    state = training.get('state_snapshot_every_epochs')
+    return (bool(weights and (extra or epoch % weights == 0)),
+            bool(state and (extra or epoch % state == 0)))
 
 
 def fixed_validation_indices(records, case_count, seed):
@@ -268,12 +280,12 @@ def formal(model, train, cfg, device, out, shuffle, saved, ema_saved, extending,
                             cfg, 'training', epoch, step, best, cumulative_lr_sum)
         for role in (('ema', 'ema_best') if ema_improved else ('ema',)):
             save_ema_checkpoint(out / f'checkpoint_{role}.pt', ema_state, cfg, 'training', epoch, step, best_ema)
-        if t['snapshot_every_epochs'] is not None and epoch % t['snapshot_every_epochs'] == 0:
+        save_weights, save_state = snapshots_due(epoch, t, validation_ema is not None)
+        if save_weights:
             save_snapshot(out / 'snapshots' / f'epoch{epoch:04d}.pt', model, cfg, epoch, step)
             with_state(model, ema_state,
                        lambda: save_snapshot(out / 'snapshots' / f'epoch{epoch:04d}_ema.pt', model, cfg, epoch, step))
-        every = t.get('state_snapshot_every_epochs')
-        if every and epoch % every == 0:
+        if save_state:
             # The metrics row for this epoch is already on disk, so a reader never sees a snapshot without it.
             save_state_snapshot(out / 'snapshots' / f'epoch{epoch:04d}_state.pt', model, ema_state,
                                 optimizer, schedule, shuffle, cfg, epoch, step, best, best_ema, cumulative_lr_sum)

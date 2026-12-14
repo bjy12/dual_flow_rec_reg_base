@@ -13,6 +13,7 @@ param(
     [string[]]$ExtraArgs = @(),
     [switch]$SeedPair,
     [switch]$Ablations,
+    [switch]$EncoderSharing,
     [switch]$ParallelPairs,
     [switch]$Demo,
     [switch]$Fast,
@@ -33,15 +34,15 @@ function Invoke-RemoteBash([string]$Script) {
 if ($Action -in @("run", "pull", "stop") -and -not $ExpName) {
     throw "Action '$Action' requires <ExpName>."
 }
-if ($ExpName -and $ExpName -notmatch '^[A-Za-z0-9._-]+$') {
+if ($ExpName -and ($ExpName -in @('.', '..') -or $ExpName -notmatch '^[A-Za-z0-9._-]+$')) {
     throw "ExpName must contain only letters, digits, '.', '_', or '-'."
 }
 
 $variantList = $null
 if ($PSBoundParameters.ContainsKey('Variants')) {
     $variantList = ($Variants -join ',')
-    if ($Action -ne 'run' -or -not $Ablations -or $variantList -cnotmatch '^[a-z0-9_]+(,[a-z0-9_]+)*$') {
-        throw '-Variants requires run -Ablations and comma-separated variant names.'
+    if ($Action -ne 'run' -or -not ($Ablations -or $EncoderSharing) -or $variantList -cnotmatch '^[a-z0-9_]+(,[a-z0-9_]+)*$') {
+        throw '-Variants requires run -Ablations or -EncoderSharing and comma-separated variant names.'
     }
 }
 $RemoteRuns = "/root/data-fs/b1-uniattn/runs"
@@ -49,8 +50,19 @@ $SessionName = "b1_$ExpName"
 
 switch ($Action) {
     "run" {
-        if ($Demo -and -not $Ablations) { throw '-Demo requires -Ablations.' }
-        if ($ParallelPairs -and -not $Ablations) { throw '-ParallelPairs requires -Ablations.' }
+        if ($Demo -and -not ($Ablations -or $EncoderSharing)) { throw '-Demo requires -Ablations or -EncoderSharing.' }
+        if ($ParallelPairs -and -not $Ablations) { throw '-ParallelPairs requires -Ablations. Encoder sharing runs serially.' }
+        if ($EncoderSharing) {
+            if ($Ablations -or $SeedPair -or $Fast -or $Legacy -or $ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
+                throw '-EncoderSharing runs s42 then s43 serially. Use -Demo for one epoch.'
+            }
+            if ($ExpName -notmatch '^[a-zA-Z0-9]') { throw 'Encoder sharing names must start with a letter or digit.' }
+            if (-not $variantList) { $variantList = 'd0,d2,d4' }
+            $stages = $variantList.Split(',')
+            if ($variantList -cnotmatch '^d[024](,d[024])*$' -or @($stages | Select-Object -Unique).Count -ne $stages.Count) {
+                throw 'Expected unique encoder variants from d0,d2,d4.'
+            }
+        }
         if ($Ablations -and ($SeedPair -or $Fast -or $Legacy -or $ExtraArgs -or $PSBoundParameters.ContainsKey('Config'))) {
             throw '-Ablations selects s42 ablation configurations. Only -Demo may shorten the run.'
         }
@@ -74,7 +86,11 @@ switch ($Action) {
         if ($Fast -and $Legacy) {
             throw 'Cannot combine -Fast and -Legacy.'
         }
-        if ($Ablations) {
+        if ($EncoderSharing) {
+            $Config = "encoder_sharing serial seed_first=42,43 variants=$variantList demo=$Demo"
+            $trainArgs = "scripts/train_encoder_sharing.py --target exp_3090 --name '$ExpName' --variants '$variantList' --run"
+            if ($Demo) { $trainArgs += ' --demo' }
+        } elseif ($Ablations) {
             $Config = 'configs/v1_fpn_fast_{a1_nosa,a2_nosa,a1_sa,a2_sa}_s42_3090.json'
             $trainArgs = 'scripts/train_ablation.py'
             if ($variantList) {

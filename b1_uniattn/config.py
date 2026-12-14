@@ -10,10 +10,10 @@ TRAINING_KEYS = frozenset((
     'epochs', 'batch_size', 'num_workers', 'learning_rate', 'weight_decay', 'warmup_steps', 'grad_clip',
     'seed', 'validation_seed', 'cpu_threads', 'precision', 'output_dir', 'snapshot_every_epochs', 'ema_decay',
     'allow_tf32', 'fused_adamw', 'persistent_workers', 'prefetch_factor', 'state_snapshot_every_epochs',
-    'lr_schedule'))
+    'lr_schedule', 'snapshot_on_validation'))
 VALIDATION_KEYS = frozenset((
     'first_epoch', 'interim_case_count', 'every_epochs', 'pose_steps', 'log_steps', 'final_steps',
-    'val_batch_size', 'interim_eval_raw'))
+    'val_batch_size', 'interim_eval_raw', 'late_schedule'))
 
 
 def read(path):
@@ -33,7 +33,7 @@ def resolve_data(config, root):
 
 
 def _validate_options(t, v):
-    for group, names in ((t, ('allow_tf32', 'fused_adamw', 'persistent_workers')),
+    for group, names in ((t, ('allow_tf32', 'fused_adamw', 'persistent_workers', 'snapshot_on_validation')),
                          (v, ('interim_eval_raw',))):
         for name in names:
             if name in group and type(group[name]) is not bool:
@@ -49,6 +49,12 @@ def _validate_options(t, v):
             raise ValueError(f'{name} must be a positive integer')
     if (t.get('persistent_workers') or t.get('prefetch_factor') is not None) and t['num_workers'] <= 0:
         raise ValueError('Worker options require num_workers > 0')
+    if 'late_schedule' in v:
+        late = v['late_schedule']
+        if (not isinstance(late, dict) or set(late) != {'after_epoch', 'every_epochs'}
+                or any(type(n) is not int or n < 1 for n in late.values())
+                or not v.get('first_epoch', v['every_epochs']) <= late['after_epoch'] < t['epochs']):
+            raise ValueError('Invalid validation late_schedule')
     if 'lr_schedule' in t:
         schedule = t['lr_schedule']
         if (not isinstance(schedule, dict) or set(schedule) != {'type', 'decay_start', 'decay_steps', 'floor'}
@@ -167,9 +173,16 @@ def model_config(config):
         raise ValueError('Expected FP32 B1 UniAttn V1')
     encoder = dict(cfg['encoder'])
     channels = encoder.pop('out_channels')
+    sharing = encoder.pop('sharing', 'shared')
+    if sharing not in ('shared', 'split_layer1', 'independent'):
+        raise ValueError(f'Unsupported encoder sharing: {sharing}')
     legacy = dict(type='resnet50_fpn_layer12', weights=None, input_channels=1, views=[12], normalization='group')
     if encoder and encoder != legacy:
         raise ValueError('Unsupported legacy encoder settings')
+    # Keep the original shared config identical for strict resume comparisons.
+    encoder = {'out_channels': channels}
+    if sharing != 'shared':
+        encoder['sharing'] = sharing
     if cfg.pop('initialization', 'random') != 'random':
         raise ValueError('Expected random encoder initialization')
     _validate_options(cfg['training'], cfg['validation'])
@@ -181,7 +194,7 @@ def model_config(config):
         _validate_direct(cfg)
     else:
         _validate_aux(cfg)
-    return cfg | dict(encoder={'out_channels': channels}, pose_model=pose, uni_attn=attn)
+    return cfg | dict(encoder=encoder, pose_model=pose, uni_attn=attn)
 
 
 def runtime(config):
