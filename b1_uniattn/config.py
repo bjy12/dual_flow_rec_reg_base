@@ -169,6 +169,10 @@ def model_config(config):
         raise ValueError('Unsupported pruning configuration')
     if not attn.pop('include_pre_image', True) or attn.pop('anchor_reads_pre_image', False):
         raise ValueError('Unsupported attention mask')
+    if type(attn.get('anchor_feature_head', False)) is not bool:
+        raise ValueError('anchor_feature_head must be a boolean')
+    if attn.get('anchor_feature_head') and attn['dim'] % 32:
+        raise ValueError('anchor_feature_head requires a width divisible by 32 for GroupNorm')
     if cfg['model_type'] != 'b1_uni_attn_v1' or cfg['training']['precision'] != 'fp32':
         raise ValueError('Expected FP32 B1 UniAttn V1')
     encoder = dict(cfg['encoder'])

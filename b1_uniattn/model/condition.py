@@ -3,6 +3,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..geometry import pixel_to_grid, sample_2d
+from .anchor_feature_head import AnchorFeatureHead
 from .position import (Rotary3D, patch_centers_pixels, rope_coords_anchor,
                        rope_coords_patch, rotate, sincos_2d)
 
@@ -46,7 +47,8 @@ class UniAttnBlock(nn.Module):
 
 class UniAttnCondition(nn.Module):
     def __init__(self, num_points, grid, patch_size, dim, depth, num_heads, mlp_ratio,
-                 rope_pair_split_per_head, depth_min_mm, depth_span_mm, out_dim, layer_norm_eps):
+                 rope_pair_split_per_head, depth_min_mm, depth_span_mm, out_dim, layer_norm_eps,
+                 anchor_feature_head=False):
         super().__init__()
         self.patch_size = patch_size
         self.num_points = num_points
@@ -86,6 +88,11 @@ class UniAttnCondition(nn.Module):
                 if getattr(module, 'bias', None) is not None:
                     nn.init.zeros_(module.bias)
         nn.init.kaiming_normal_(self.anchor_geo_mlp[0].weight, mode='fan_in', nonlinearity='relu')
+        self.anchor_feature_head = nn.Identity()
+        if anchor_feature_head:
+            # Keep Pose Flow initialization and subsequent sampling paired with D2.
+            with torch.random.fork_rng(devices=[]):
+                self.anchor_feature_head = AnchorFeatureHead(dim)
 
     def image_tokens(self, features, coords, kind):
         appearance = self.img_app_proj(self.patch_norm(self.patch_embed(features)))
@@ -93,7 +100,8 @@ class UniAttnCondition(nn.Module):
 
     def forward(self, pre, intra, local, renderer, pixels, weights, scale):
         geometry = torch.cat((local / 50, renderer / scale.reshape(-1, 1, 1, 1), pixels / 127.5 - 1), -1)
-        appearance = self.anchor_app_proj(self.appearance_norm(sample_pre_features(pre, pixels)))
+        anchor_features = self.anchor_feature_head(pre)
+        appearance = self.anchor_app_proj(self.appearance_norm(sample_pre_features(anchor_features, pixels)))
         anchors = self.anchor_in_norm(appearance + self.anchor_geo_mlp(geometry))
         anchors = anchors + self.vertebra_embed.weight[None, :, None, :] + self.type_embed.weight[0]
         positions = self.img_coord_proj(self.patch_sincos)
