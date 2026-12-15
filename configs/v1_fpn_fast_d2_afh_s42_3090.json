@@ -63,10 +63,16 @@
     ],
     "val_batch_size": 32,
     "interim_eval_raw": false,
-    "late_schedule": {
-      "after_epoch": 200,
-      "every_epochs": 5
-    }
+    "late_schedule": [
+      {
+        "after_epoch": 200,
+        "every_epochs": 10
+      },
+      {
+        "after_epoch": 220,
+        "every_epochs": 5
+      }
+    ]
   },
   "geometry": {
     "projector": {

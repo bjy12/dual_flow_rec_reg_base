@@ -21,6 +21,16 @@ def settings(variant, seed=42, remote=False):
     return read(ROOT / 'configs' / f'{name}_s{seed}{suffix}.json')
 
 
+def expected_d2_ablation(seed, remote):
+    cfg = settings('d2', seed, remote)
+    if seed == 42:
+        cfg['validation']['late_schedule'] = [
+            {'after_epoch': 200, 'every_epochs': 10},
+            {'after_epoch': 220, 'every_epochs': 5},
+        ]
+    return cfg
+
+
 def make_model(variant, seed=42):
     torch.manual_seed(seed)
     return UniAttnModel(settings(variant, seed)).eval()
@@ -87,6 +97,21 @@ class EncoderSharingTest(unittest.TestCase):
                          list(range(20, 231, 5)))
         self.assertEqual(train.snapshots_due(205, original['training'], True), (False, False))
         self.assertTrue(train.validation_due(228, 228, v))
+
+    def test_d2_multistage_validation_and_snapshots(self):
+        cfg = expected_d2_ablation(42, False)
+        t, v = cfg['training'], cfg['validation']
+        epochs = [e for e in range(1, t['epochs'] + 1) if train.validation_due(e, t['epochs'], v)]
+        self.assertEqual(epochs, [160, 180, 200, 210, 220, 225, 230])
+        for epoch in epochs:
+            self.assertEqual(train.snapshots_due(epoch, t, True), (True, True))
+        self.assertTrue(train.validation_due(228, 228, v))
+        early, late = v['late_schedule']
+        for invalid in ([], [late, early], [early, early], [early, None],
+                        [early, dict(late, after_epoch=230)], [early, dict(late, every_epochs=0)]):
+            v['late_schedule'] = invalid
+            with self.assertRaisesRegex(ValueError, 'late_schedule'):
+                model_config(cfg)
 
     def test_reject_invalid_cadence(self):
         for late in (None, {}, {'after_epoch': 140, 'every_epochs': 5},

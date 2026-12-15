@@ -11,18 +11,20 @@ import torch
 from torch.utils.data import DataLoader, RandomSampler
 
 from .checkpoint import save_checkpoint, save_ema_checkpoint, save_snapshot, save_state_snapshot
-from .config import model_config, read, resolve_data, runtime
+from .config import model_config, read, resolve_data, runtime, validation_stages
 from .dataset import UniAttnDataset
 from .evaluate import evaluate, to_device, write_json
 from .model import UniAttnModel
 
 
 def validation_due(epoch, epochs, settings):
-    late = settings.get('late_schedule')
-    if late and epoch > late['after_epoch']:
-        return epoch == epochs or (epoch - late['after_epoch']) % late['every_epochs'] == 0
+    if epoch == epochs:
+        return True
+    for stage in reversed(validation_stages(settings)):
+        if epoch > stage['after_epoch']:
+            return (epoch - stage['after_epoch']) % stage['every_epochs'] == 0
     first = settings.get('first_epoch', settings['every_epochs'])
-    return epoch == epochs or (epoch >= first and (epoch - first) % settings['every_epochs'] == 0)
+    return epoch >= first and (epoch - first) % settings['every_epochs'] == 0
 
 
 def snapshots_due(epoch, training, validated):

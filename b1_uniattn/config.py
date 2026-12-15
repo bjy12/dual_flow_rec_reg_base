@@ -32,6 +32,14 @@ def resolve_data(config, root):
         config["data"][key] = str((Path(root) / config["data"][key]).resolve())
 
 
+def validation_stages(settings):
+    """Accept the original single stage or an ordered list without rewriting checkpoint configs."""
+    if 'late_schedule' not in settings:
+        return ()
+    late = settings['late_schedule']
+    return late if isinstance(late, list) else (late,)
+
+
 def _validate_options(t, v):
     for group, names in ((t, ('allow_tf32', 'fused_adamw', 'persistent_workers', 'snapshot_on_validation')),
                          (v, ('interim_eval_raw',))):
@@ -49,12 +57,16 @@ def _validate_options(t, v):
             raise ValueError(f'{name} must be a positive integer')
     if (t.get('persistent_workers') or t.get('prefetch_factor') is not None) and t['num_workers'] <= 0:
         raise ValueError('Worker options require num_workers > 0')
-    if 'late_schedule' in v:
-        late = v['late_schedule']
+    stages = validation_stages(v)
+    if 'late_schedule' in v and not stages:
+        raise ValueError('Invalid validation late_schedule')
+    earliest = v.get('first_epoch', v['every_epochs'])
+    for late in stages:
         if (not isinstance(late, dict) or set(late) != {'after_epoch', 'every_epochs'}
                 or any(type(n) is not int or n < 1 for n in late.values())
-                or not v.get('first_epoch', v['every_epochs']) <= late['after_epoch'] < t['epochs']):
+                or not earliest <= late['after_epoch'] < t['epochs']):
             raise ValueError('Invalid validation late_schedule')
+        earliest = late['after_epoch'] + 1
     if 'lr_schedule' in t:
         schedule = t['lr_schedule']
         if (not isinstance(schedule, dict) or set(schedule) != {'type', 'decay_start', 'decay_steps', 'floor'}
@@ -171,6 +183,8 @@ def model_config(config):
         raise ValueError('Unsupported attention mask')
     if type(attn.get('anchor_feature_head', False)) is not bool:
         raise ValueError('anchor_feature_head must be a boolean')
+    if type(attn.get('split_patch_embed', False)) is not bool:
+        raise ValueError('split_patch_embed must be a boolean')
     if attn.get('anchor_feature_head') and attn['dim'] % 32:
         raise ValueError('anchor_feature_head requires a width divisible by 32 for GroupNorm')
     if cfg['model_type'] != 'b1_uni_attn_v1' or cfg['training']['precision'] != 'fp32':

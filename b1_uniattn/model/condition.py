@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -48,7 +50,7 @@ class UniAttnBlock(nn.Module):
 class UniAttnCondition(nn.Module):
     def __init__(self, num_points, grid, patch_size, dim, depth, num_heads, mlp_ratio,
                  rope_pair_split_per_head, depth_min_mm, depth_span_mm, out_dim, layer_norm_eps,
-                 anchor_feature_head=False):
+                 anchor_feature_head=False, split_patch_embed=False):
         super().__init__()
         self.patch_size = patch_size
         self.num_points = num_points
@@ -61,6 +63,8 @@ class UniAttnCondition(nn.Module):
         self.vertebra_embed = nn.Embedding(5, dim)
         self.type_embed = nn.Embedding(3, dim)
         self.patch_embed = PatchEmbed(dim, dim, patch_size)
+        # Keep the original pre-op key and match D2's initialization without drawing new weights.
+        self.intra_patch_embed = deepcopy(self.patch_embed) if split_patch_embed else None
         self.patch_norm = nn.LayerNorm(dim, eps)
         self.img_app_proj = nn.Linear(dim, dim, bias=False)
         self.img_coord_proj = nn.Linear(dim, dim, bias=False)
@@ -95,7 +99,9 @@ class UniAttnCondition(nn.Module):
                 self.anchor_feature_head = AnchorFeatureHead(dim)
 
     def image_tokens(self, features, coords, kind):
-        appearance = self.img_app_proj(self.patch_norm(self.patch_embed(features)))
+        # Type 1 is intra-op, type 2 is pre-op. Both use the same projection after patching.
+        embed = self.intra_patch_embed if kind == 1 and self.intra_patch_embed is not None else self.patch_embed
+        appearance = self.img_app_proj(self.patch_norm(embed(features)))
         return self.img_in_norm(appearance + coords) + self.type_embed.weight[kind]
 
     def forward(self, pre, intra, local, renderer, pixels, weights, scale):

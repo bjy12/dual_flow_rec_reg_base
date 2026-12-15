@@ -6,7 +6,7 @@ import torch
 from b1_uniattn.config import model_config
 from b1_uniattn.model import UniAttnModel
 from b1_uniattn.model.condition import sample_pre_features
-from test_encoder_sharing import make_model, sample, settings
+from test_encoder_sharing import expected_d2_ablation, make_model, sample, settings
 
 
 class AnchorFeatureHeadTest(unittest.TestCase):
@@ -14,10 +14,10 @@ class AnchorFeatureHeadTest(unittest.TestCase):
         torch.set_num_threads(2)
         torch.manual_seed(42)
 
-    def test_config_only_changes_head_and_destination(self):
+    def test_head_config_and_schedule(self):
         for seed in (42, 43):
             for remote in (False, True):
-                expected = settings('d2', seed, remote)
+                expected = expected_d2_ablation(seed, remote)
                 expected['uni_attn']['anchor_feature_head'] = True
                 root = '/root/data-fs/b1-uniattn/runs' if remote else 'H:/code_space/b1-uniattn/runs'
                 expected['training']['output_dir'] = f'{root}/d2_afh_v1_s{seed}'
