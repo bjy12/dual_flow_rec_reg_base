@@ -347,7 +347,11 @@ def main():
     if args.below_normal:
         if os.name == 'nt':
             import ctypes
+            from ctypes import wintypes
             kernel = ctypes.windll.kernel32
+            # Preserve the pointer-sized pseudo-handle on 64-bit Windows.
+            kernel.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
             if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00004000):
                 raise ctypes.WinError()
         elif hasattr(os, 'nice'):

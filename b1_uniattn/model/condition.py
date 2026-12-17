@@ -50,7 +50,7 @@ class UniAttnBlock(nn.Module):
 class UniAttnCondition(nn.Module):
     def __init__(self, num_points, grid, patch_size, dim, depth, num_heads, mlp_ratio,
                  rope_pair_split_per_head, depth_min_mm, depth_span_mm, out_dim, layer_norm_eps,
-                 anchor_feature_head=False, split_patch_embed=False):
+                 anchor_feature_head=False, split_patch_embed=False, m_pool_heads=1):
         super().__init__()
         self.patch_size = patch_size
         self.num_points = num_points
@@ -98,13 +98,33 @@ class UniAttnCondition(nn.Module):
             with torch.random.fork_rng(devices=[]):
                 self.anchor_feature_head = AnchorFeatureHead(dim)
 
+        # Expand only after D2's initializer has visited every original layer.
+        # All heads start identical, then receive different value-channel gradients.
+        self.m_pool_heads = m_pool_heads
+        if m_pool_heads != 1:
+            if type(m_pool_heads) is not int or m_pool_heads != 4 or dim % m_pool_heads:
+                raise ValueError('MH4 requires four equal channel groups')
+            original = self.m_attn_score
+            with torch.random.fork_rng(devices=[]), torch.no_grad():
+                self.m_attn_score = nn.Linear(dim, m_pool_heads)
+                self.m_attn_score.weight.copy_(original.weight.expand(m_pool_heads, -1))
+                self.m_attn_score.bias.copy_(original.bias.expand(m_pool_heads))
+
+    def attention_pool(self, points):
+        # Scores see all D channels. Normalize each head over the N anchors.
+        alpha = self.m_attn_score(points).softmax(dim=2)  # [B,5,N,H]
+        if self.m_pool_heads == 1:
+            return (points * alpha).sum(2)
+        values = points.unflatten(-1, (self.m_pool_heads, -1))  # [B,5,N,H,D/H]
+        return (values * alpha.unsqueeze(-1)).sum(2).flatten(-2)
+
     def image_tokens(self, features, coords, kind):
         # Type 1 is intra-op, type 2 is pre-op. Both use the same projection after patching.
         embed = self.intra_patch_embed if kind == 1 and self.intra_patch_embed is not None else self.patch_embed
         appearance = self.img_app_proj(self.patch_norm(embed(features)))
         return self.img_in_norm(appearance + coords) + self.type_embed.weight[kind]
 
-    def forward(self, pre, intra, local, renderer, pixels, weights, scale):
+    def forward(self, pre, intra, local, renderer, pixels, weights, scale, *, return_memory=False):
         geometry = torch.cat((local / 50, renderer / scale.reshape(-1, 1, 1, 1), pixels / 127.5 - 1), -1)
         anchor_features = self.anchor_feature_head(pre)
         appearance = self.anchor_app_proj(self.appearance_norm(sample_pre_features(anchor_features, pixels)))
@@ -124,8 +144,8 @@ class UniAttnCondition(nn.Module):
         points = seq[:, :count].reshape_as(anchors)
         mass = weights / weights.sum(-1, keepdim=True).clamp_min(1e-12)
         pooled = torch.cat(((points * mass[..., None]).sum(2),
-                            (points * self.m_attn_score(points).softmax(2)).sum(2)), -1)
+                            self.attention_pool(points)), -1)
         m = self.m_out_norm(self.m_out_proj(pooled))
         image = seq[:, count:count + len(self.patch_coords)]
         g = self.g_out_norm(self.g_out_proj((image * self.g_attn_score(image).softmax(1)).sum(1)))
-        return m, g
+        return (m, g, points) if return_memory else (m, g)

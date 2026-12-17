@@ -90,8 +90,19 @@ def _validate_pose_model(pose):
         return
     if arch == 'dual_expert':
         keys = set(pose)
-        if not (base_keys <= keys <= (base_keys | {'arch'})):
+        if not (base_keys <= keys <= (base_keys | {'arch', 'anchor_memory', 'm_proj_mode'})):
             raise ValueError(f'Invalid dual_expert pose_model keys: {sorted(keys)}')
+        if pose.get('m_proj_mode', 'full') not in ('full', 'off', 'mean', 'detach'):
+            raise ValueError('Invalid m_proj_mode')
+        if type(pose.get('anchor_memory', False)) is not bool:
+            raise ValueError('anchor_memory must be a boolean')
+    elif arch == 'dream_pose':
+        if set(pose) != base_keys | {'arch', 'anchor_memory', 'pose_self_attn'}:
+            raise ValueError(f'Invalid dream_pose pose_model keys: {sorted(pose)}')
+        if pose['anchor_memory'] is not True:
+            raise ValueError('dream_pose requires anchor_memory=true')
+        if type(pose['pose_self_attn']) is not bool:
+            raise ValueError('pose_self_attn must be a boolean')
     elif arch == 'cross_attn_dit':
         expected = base_keys | {'arch', 'adaln_cond', 'pose_self_attn'}
         if set(pose) != expected:
@@ -107,6 +118,8 @@ def _validate_pose_model(pose):
             raise ValueError(f'{name} must be a positive integer')
     if pose['d_model'] % pose['num_heads']:
         raise ValueError('d_model must be divisible by num_heads')
+    if arch == 'dream_pose' and (pose['d_model'] < 4 or pose['d_model'] % 2):
+        raise ValueError('dream_pose requires an even time embedding width >= 4')
 
 
 def _validate_head(head):
@@ -183,6 +196,9 @@ def model_config(config):
         raise ValueError('Unsupported attention mask')
     if type(attn.get('anchor_feature_head', False)) is not bool:
         raise ValueError('anchor_feature_head must be a boolean')
+    heads = attn.get('m_pool_heads', 1)
+    if type(heads) is not int or heads not in (1, 4) or attn['dim'] % heads:
+        raise ValueError('m_pool_heads must be 1 or 4 and divide the feature width')
     if type(attn.get('split_patch_embed', False)) is not bool:
         raise ValueError('split_patch_embed must be a boolean')
     if attn.get('anchor_feature_head') and attn['dim'] % 32:
@@ -208,6 +224,9 @@ def model_config(config):
     if not direct:
         pose.pop('pointnet', None)
     _validate_pose_model(pose)
+    if pose.get('anchor_memory', False):
+        if attn['num_points'] != 32 or attn['dim'] != pose['d_model'] or attn['out_dim'] != pose['d_model']:
+            raise ValueError('Anchor memory requires 32 anchors and matching UniAttention, condition and pose widths')
     if direct:
         _validate_direct(cfg)
     else:

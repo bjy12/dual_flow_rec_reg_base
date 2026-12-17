@@ -31,6 +31,7 @@ class UniAttnModel(nn.Module):
         elif self.sharing != 'shared':
             raise ValueError(f'Unsupported encoder sharing: {self.sharing}')
         self.condition = UniAttnCondition(**config['uni_attn'])
+        self.anchor_memory = config['pose_model'].get('anchor_memory', False)
         self.direct_regression = config['pose_model'].get('arch') == 'direct_regression'
         self.pose_flow = None if self.direct_regression else build_pose_flow(**config['pose_model'])
 
@@ -48,6 +49,19 @@ class UniAttnModel(nn.Module):
             self.global_mm = tuple(source['global_mm'])
             self.local_mm = tuple(source['local_mm'])
             self.rotation_rad = math.radians(source['rotation_deg'])
+
+    def initialize_from_d2(self, state):
+        """Import D2 weights into a fresh M32. Normal checkpoint resume stays strict."""
+        if (not self.anchor_memory or self.sharing != 'split_layer1'
+                or self.config['pose_model'].get('arch', 'dual_expert') != 'dual_expert'):
+            raise ValueError('Expected a D2-M32 target')
+        prefix = 'pose_flow.local_blocks.'
+        if any(key.startswith(prefix) for key in state):
+            raise ValueError('Use strict loading for a checkpoint with local blocks')
+        local = self.pose_flow.local_blocks
+        if any(torch.count_nonzero(block.out_proj.weight) for block in local):
+            raise ValueError('Expected zero-initialized local output projections')
+        self.load_state_dict({**state, **local.state_dict(prefix=prefix)}, strict=True)
 
     def aux_pose(self, m, g, q_pre):
         features = torch.cat((m, g[:, None].expand_as(m)), dim=-1)
@@ -79,12 +93,13 @@ class UniAttnModel(nn.Module):
         return self.encoder(pre), self.intra_encoder(intra)
 
     def encode(self, batch):
+        """Return (m, g), plus [B,5,32,D] anchors when the pose expert uses memory."""
         pre, intra = self.encode_images(batch['pre_drr_ap'], batch['intra_drr_ap'])
         local = batch['pre_mass_points'].float()
         renderer, pixels = project_cloud(local, batch['frame_pre_lps'][..., :3, 3].float(),
                                          batch['pre_spine_center'].float(), self.config['geometry']['projector'])
         return self.condition(pre, intra, local, renderer, pixels, batch['pre_mass_weights'].float(),
-                              batch['normalization_scale_mm'].float())
+                              batch['normalization_scale_mm'].float(), return_memory=self.anchor_memory)
 
     def decode_prediction(self, q, batch):
         frame, invalid = frame_from_q(q, batch['normalization_origin_mm'],
@@ -110,7 +125,7 @@ class UniAttnModel(nn.Module):
                     degenerate_fraction=prediction['degenerate'].float().mean())
 
     def forward(self, batch):
-        m, g = self.encode(batch)
+        m, g, *memory = self.encode(batch)
         if self.direct_regression:
             return self.forward_direct(batch, m, g)
         target = batch['q_intra']
@@ -126,7 +141,7 @@ class UniAttnModel(nn.Module):
                 source = self.flow_source(q_aux.detach(), source, batch['normalization_scale_mm'])
         time = torch.rand(len(target), 1, 1, device=target.device)
         state = (1-time) * source + time * target
-        velocity = self.pose_flow(state, time.flatten(), m, g, batch['q_pre'])
+        velocity = self.pose_flow(state, time.flatten(), m, g, batch['q_pre'], *memory)
         fm = (velocity - (target-source)).square().mean()
         endpoint = self.decode_prediction(state + (1-time) * velocity, batch)
         geo = rotation_error_rad(endpoint['pose_matrices'], batch['object_t_matrix']).mean() * (180.0 / math.pi)
@@ -145,7 +160,7 @@ class UniAttnModel(nn.Module):
             raise ValueError('pose_steps must be a nonnegative integer')
         if self.direct_regression and pose_steps != 0:
             raise ValueError('Direct regression requires pose_steps=0')
-        m, g = self.encode(batch)
+        m, g, *memory = self.encode(batch)
         if pose_steps == 0:
             if self.aux_head is None:
                 raise ValueError('pose_steps=0 requires aux_head')
@@ -157,5 +172,5 @@ class UniAttnModel(nn.Module):
         if self.source_type == 'aux_structured':
             q_aux = self.aux_pose(m, g, batch['q_pre'])
             noise = self.flow_source(q_aux, noise, batch['normalization_scale_mm'])
-        q = self.pose_flow.integrate(noise, m, g, batch['q_pre'], pose_steps)
+        q = self.pose_flow.integrate(noise, m, g, batch['q_pre'], pose_steps, *memory)
         return self.decode_prediction(q, batch)

@@ -4,6 +4,8 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from .local_cross_attention import LocalCrossAttention
+
 
 class SinusoidalTimeEmbedding(nn.Module):
     """Embed scalar times with fixed sinusoidal frequencies."""
@@ -113,14 +115,16 @@ class AttentionExpert(ConditionKV):
             for projection in (self.q_proj, self.k_proj, self.v_proj)
         )
 
-    def finish(self, x: Tensor, attention_output: Tensor, cond: Tensor) -> Tensor:
-        x = x + self.out_proj(_merge_heads(attention_output))
+    def add_attention(self, x: Tensor, attention_output: Tensor) -> Tensor:
+        return x + self.out_proj(_merge_heads(attention_output))
+
+    def add_ffn(self, x: Tensor, cond: Tensor) -> Tensor:
         x_ffn, gate = self.ffn_norm(x, cond)
         return x + gate * self.ffn(x_ffn)
 
 
 class PoseFlow(nn.Module):
-    def __init__(self, d_model, depth, num_heads, ffn_dim):
+    def __init__(self, d_model, depth, num_heads, ffn_dim, anchor_memory=False, m_proj_mode='full'):
         super().__init__()
         if d_model < 1 or depth < 1 or num_heads < 1 or d_model % num_heads:
             raise ValueError('Expected matching pose and cue widths and valid depth/heads')
@@ -136,6 +140,12 @@ class PoseFlow(nn.Module):
         self.m_proj = nn.Linear(d_model, d_model)
         nn.init.zeros_(self.m_proj.weight)
         nn.init.zeros_(self.m_proj.bias)
+        if m_proj_mode not in ('full', 'off', 'mean', 'detach'):
+            raise ValueError(f'Unsupported m_proj_mode: {m_proj_mode}')
+        self.m_proj_mode = m_proj_mode
+        if m_proj_mode == 'off':
+            # Keep the original parameter keys and RNG stream, bypass the entire affine map.
+            self.m_proj.requires_grad_(False)
         self.condition_blocks = nn.ModuleList([
             *[AttentionExpert(d_model, num_heads, ffn_dim, cond_dim=d_model) for _ in range(depth - 1)],
             ConditionKV(d_model, num_heads)])
@@ -148,6 +158,21 @@ class PoseFlow(nn.Module):
         mask[:6, 6:] = False
         mask[6:, 6:] = torch.eye(5, dtype=torch.bool)
         self.register_buffer('attention_mask', mask)
+        self.local_blocks = None
+        if anchor_memory:
+            # Initialize after D2, preserving the CPU RNG stream for paired experiments.
+            with torch.random.fork_rng(devices=[]):
+                self.local_blocks = nn.ModuleList(
+                    LocalCrossAttention(d_model, num_heads) for _ in range(depth))
+
+    def _memory_kv(self, anchors, batch_size):
+        if self.local_blocks is None:
+            if anchors is not None:
+                raise ValueError('Anchor memory is disabled')
+            return None
+        if anchors is None or anchors.shape != (batch_size, 5, 32, self.d_model):
+            raise ValueError('M32 expects anchor memory [B,5,32,d_model]')
+        return [block.project_memory(anchors) for block in self.local_blocks]
 
     def encode_prefix(self, m, g):
         if m.ndim != 3 or m.shape[1:] != (5, self.d_model) or g.shape != (m.shape[0], self.d_model):
@@ -163,10 +188,20 @@ class PoseFlow(nn.Module):
             raise ValueError('Invalid pre pose condition')
         pose = self.pose_time_mlp(torch.cat((self.pose_in(x_t), time), dim=-1))
         pose = pose + self.vertebra_embedding[None]
-        pose = pose + self.m_proj(m)
+        # Only the direct pose initialization changes. Prefix and AdaLN keep the original m.
+        if self.m_proj_mode != 'off':
+            direct = m
+            if self.m_proj_mode == 'mean':
+                direct = m.mean(dim=1, keepdim=True)  # [B,1,D], broadcast over 5 vertebrae
+            elif self.m_proj_mode == 'detach':
+                direct = m.detach()
+            pose = pose + self.m_proj(direct)
         return pose + self.pre_pose_proj(q_pre)
 
-    def forward(self, x_t, t, m, g, q_pre):
+    def forward(self, x_t, t, m, g, q_pre, memory=None):
+        return self._step(x_t, t, m, g, q_pre, self._memory_kv(memory, len(x_t)))
+
+    def _step(self, x_t, t, m, g, q_pre, memory_kv):
         condition = self.encode_prefix(m, g)
         if t.shape != (x_t.shape[0],):
             raise ValueError('Expected one time per batch item')
@@ -186,19 +221,25 @@ class PoseFlow(nn.Module):
                                                       torch.cat((cv, pv), dim=2), attn_mask=mask)
             # Both experts read this layer's old K/V before either state changes.
             if layer < self.depth - 1:
-                condition = condition_block.finish(condition, attended[:, :, :6], time)
+                condition = condition_block.add_attention(condition, attended[:, :, :6])
+                condition = condition_block.add_ffn(condition, time)
                 attended = attended[:, :, 6:]
-            pose = pose_block.finish(pose, attended, pose_cond)
+            pose = pose_block.add_attention(pose, attended)
+            if memory_kv is not None:
+                pose = pose + self.local_blocks[layer](pose, memory_kv[layer])
+            pose = pose_block.add_ffn(pose, pose_cond)
         return self.velocity_out(self.final_norm(pose))
 
     @torch.no_grad()
-    def integrate(self, x0, m, g, q_pre, n_steps=10):
+    def integrate(self, x0, m, g, q_pre, n_steps=10, memory=None):
         if not isinstance(n_steps, int) or n_steps < 1:
             raise ValueError('n_steps must be a positive integer')
+        # Only anchor K/V are static. Condition and pose states depend on flow time.
+        memory_kv = self._memory_kv(memory, len(x0))
         pose = x0.clone()
         for step in range(n_steps):
             time = torch.full((pose.shape[0],), step / n_steps, device=pose.device, dtype=pose.dtype)
-            pose = pose + self(pose, time, m, g, q_pre) / n_steps
+            pose = pose + self._step(pose, time, m, g, q_pre, memory_kv) / n_steps
         return pose
 
 
@@ -333,6 +374,9 @@ class CrossAttnPoseFlow(nn.Module):
 
 
 def build_pose_flow(*, arch: str = 'dual_expert', **kwargs) -> nn.Module:
+    if arch == 'dream_pose':
+        from .dream_pose import DreamPoseFlow
+        return DreamPoseFlow(**kwargs)
     if arch == 'dual_expert':
         return PoseFlow(**kwargs)
     if arch == 'cross_attn_dit':
