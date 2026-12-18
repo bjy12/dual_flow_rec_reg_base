@@ -96,6 +96,13 @@ def _validate_pose_model(pose):
             raise ValueError('Invalid m_proj_mode')
         if type(pose.get('anchor_memory', False)) is not bool:
             raise ValueError('anchor_memory must be a boolean')
+    elif arch == 'spine_dit':
+        if set(pose) != base_keys | {'arch', 'centered_skip', 'anchor_memory'}:
+            raise ValueError(f'Invalid spine_dit pose_model keys: {sorted(pose)}')
+        if type(pose['centered_skip']) is not bool or type(pose['anchor_memory']) is not bool:
+            raise ValueError('spine_dit centered_skip and anchor_memory must be booleans')
+        if pose['anchor_memory'] and not pose['centered_skip']:
+            raise ValueError('S3 anchor memory requires centered_skip')
     elif arch == 'dream_pose':
         if set(pose) != base_keys | {'arch', 'anchor_memory', 'pose_self_attn'}:
             raise ValueError(f'Invalid dream_pose pose_model keys: {sorted(pose)}')
@@ -118,8 +125,8 @@ def _validate_pose_model(pose):
             raise ValueError(f'{name} must be a positive integer')
     if pose['d_model'] % pose['num_heads']:
         raise ValueError('d_model must be divisible by num_heads')
-    if arch == 'dream_pose' and (pose['d_model'] < 4 or pose['d_model'] % 2):
-        raise ValueError('dream_pose requires an even time embedding width >= 4')
+    if arch in ('dream_pose', 'spine_dit') and (pose['d_model'] < 4 or pose['d_model'] % 2):
+        raise ValueError(f'{arch} requires an even time embedding width >= 4')
 
 
 def _validate_head(head):
@@ -221,9 +228,11 @@ def model_config(config):
         raise ValueError('Expected random encoder initialization')
     _validate_options(cfg['training'], cfg['validation'])
     direct = pose.get('arch') == 'direct_regression'
-    if not direct:
+    if not direct and pose.get('arch') != 'spine_dit':
         pose.pop('pointnet', None)
     _validate_pose_model(pose)
+    if pose.get('arch') == 'spine_dit' and attn['out_dim'] != pose['d_model']:
+        raise ValueError('spine_dit requires matching condition and pose widths')
     if pose.get('anchor_memory', False):
         if attn['num_points'] != 32 or attn['dim'] != pose['d_model'] or attn['out_dim'] != pose['d_model']:
             raise ValueError('Anchor memory requires 32 anchors and matching UniAttention, condition and pose widths')

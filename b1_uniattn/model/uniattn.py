@@ -33,7 +33,10 @@ class UniAttnModel(nn.Module):
         self.condition = UniAttnCondition(**config['uni_attn'])
         self.anchor_memory = config['pose_model'].get('anchor_memory', False)
         self.direct_regression = config['pose_model'].get('arch') == 'direct_regression'
-        self.pose_flow = None if self.direct_regression else build_pose_flow(**config['pose_model'])
+        pose_options = dict(config['pose_model'])
+        if pose_options.get('arch') == 'spine_dit':
+            pose_options['delta'] = self.delta
+        self.pose_flow = None if self.direct_regression else build_pose_flow(**pose_options)
 
         self.aux_head = None
         if 'aux_head' in config:

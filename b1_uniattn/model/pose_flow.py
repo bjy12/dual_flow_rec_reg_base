@@ -374,6 +374,9 @@ class CrossAttnPoseFlow(nn.Module):
 
 
 def build_pose_flow(*, arch: str = 'dual_expert', **kwargs) -> nn.Module:
+    if arch == 'spine_dit':
+        from .spine_dit import SpineDiTFlow
+        return SpineDiTFlow(**kwargs)
     if arch == 'dream_pose':
         from .dream_pose import DreamPoseFlow
         return DreamPoseFlow(**kwargs)
