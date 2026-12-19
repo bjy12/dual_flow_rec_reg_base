@@ -4,7 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .local_cross_attention import LocalCrossAttention
+from .local_cross_attention import GatedLocalCrossAttention, LocalCrossAttention
 
 
 class SinusoidalTimeEmbedding(nn.Module):
@@ -124,7 +124,8 @@ class AttentionExpert(ConditionKV):
 
 
 class PoseFlow(nn.Module):
-    def __init__(self, d_model, depth, num_heads, ffn_dim, anchor_memory=False, m_proj_mode='full'):
+    def __init__(self, d_model, depth, num_heads, ffn_dim, anchor_memory=False, m_proj_mode='full',
+                 local_mode='plain'):
         super().__init__()
         if d_model < 1 or depth < 1 or num_heads < 1 or d_model % num_heads:
             raise ValueError('Expected matching pose and cue widths and valid depth/heads')
@@ -158,12 +159,19 @@ class PoseFlow(nn.Module):
         mask[:6, 6:] = False
         mask[6:, 6:] = torch.eye(5, dtype=torch.bool)
         self.register_buffer('attention_mask', mask)
+        if local_mode not in ('plain', 'gated') or (local_mode == 'gated' and not anchor_memory):
+            raise ValueError('Expected plain local attention or gated attention with anchor memory')
+        self.local_mode = local_mode
         self.local_blocks = None
         if anchor_memory:
             # Initialize after D2, preserving the CPU RNG stream for paired experiments.
             with torch.random.fork_rng(devices=[]):
-                self.local_blocks = nn.ModuleList(
-                    LocalCrossAttention(d_model, num_heads) for _ in range(depth))
+                if local_mode == 'gated':
+                    self.local_blocks = nn.ModuleList(
+                        GatedLocalCrossAttention(d_model, num_heads, 2 * d_model) for _ in range(depth))
+                else:
+                    self.local_blocks = nn.ModuleList(
+                        LocalCrossAttention(d_model, num_heads) for _ in range(depth))
 
     def _memory_kv(self, anchors, batch_size):
         if self.local_blocks is None:
@@ -209,6 +217,7 @@ class PoseFlow(nn.Module):
         pose_time = time.expand(-1, 5, -1)
         pose = self.encode_pose(x_t, pose_time, m, q_pre)
         pose_cond = torch.cat((pose_time, m, g[:, None].expand(-1, 5, -1)), dim=-1)
+        local_cond = pose_cond[..., :2 * self.d_model] if self.local_mode == 'gated' else None
         for layer, (condition_block, pose_block) in enumerate(zip(self.condition_blocks, self.pose_blocks)):
             pq, pk, pv = pose_block.project_qkv(pose)
             if layer < self.depth - 1:
@@ -226,7 +235,11 @@ class PoseFlow(nn.Module):
                 attended = attended[:, :, 6:]
             pose = pose_block.add_attention(pose, attended)
             if memory_kv is not None:
-                pose = pose + self.local_blocks[layer](pose, memory_kv[layer])
+                block = self.local_blocks[layer]
+                if local_cond is None:
+                    pose = pose + block(pose, memory_kv[layer])
+                else:
+                    pose = pose + block(pose, memory_kv[layer], local_cond)
             pose = pose_block.add_ffn(pose, pose_cond)
         return self.velocity_out(self.final_norm(pose))
 

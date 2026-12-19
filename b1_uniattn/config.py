@@ -90,12 +90,16 @@ def _validate_pose_model(pose):
         return
     if arch == 'dual_expert':
         keys = set(pose)
-        if not (base_keys <= keys <= (base_keys | {'arch', 'anchor_memory', 'm_proj_mode'})):
+        if not (base_keys <= keys <= (base_keys | {'arch', 'anchor_memory', 'm_proj_mode', 'local_mode'})):
             raise ValueError(f'Invalid dual_expert pose_model keys: {sorted(keys)}')
         if pose.get('m_proj_mode', 'full') not in ('full', 'off', 'mean', 'detach'):
             raise ValueError('Invalid m_proj_mode')
         if type(pose.get('anchor_memory', False)) is not bool:
             raise ValueError('anchor_memory must be a boolean')
+        if pose.get('local_mode', 'plain') not in ('plain', 'gated'):
+            raise ValueError('Invalid local_mode')
+        if 'local_mode' in pose and not pose.get('anchor_memory'):
+            raise ValueError('local_mode requires anchor_memory=true')
     elif arch == 'spine_dit':
         if set(pose) != base_keys | {'arch', 'centered_skip', 'anchor_memory'}:
             raise ValueError(f'Invalid spine_dit pose_model keys: {sorted(pose)}')
@@ -129,13 +133,15 @@ def _validate_pose_model(pose):
         raise ValueError(f'{arch} requires an even time embedding width >= 4')
 
 
-def _validate_head(head):
+def _validate_head(head, name='aux_head'):
     if (not isinstance(head, dict) or set(head) != {'hidden_dim'}
             or type(head['hidden_dim']) is not int or head['hidden_dim'] < 1):
-        raise ValueError('aux_head requires a positive integer hidden_dim')
+        raise ValueError(f'{name} requires a positive integer hidden_dim')
 
 
 def _validate_direct(cfg):
+    if 'shared_aux' in cfg:
+        raise ValueError('Direct regression does not support shared_aux')
     _validate_head(cfg.get('aux_head'))
     if cfg['pose_model']['d_model'] != cfg['uni_attn']['out_dim']:
         raise ValueError('Direct regression requires d_model == uni_attn.out_dim')
@@ -164,6 +170,18 @@ def _validate_aux(cfg):
             raise ValueError('aux_head requires a positive finite loss_weights.aux')
     elif 'aux' in weights:
         raise ValueError('loss_weights.aux requires aux_head')
+
+    if 'shared_aux' in cfg:
+        if has_aux:
+            raise ValueError('shared_aux cannot be combined with aux_head')
+        _validate_head(cfg['shared_aux'], 'shared_aux')
+        if cfg['uni_attn']['out_dim'] != cfg['pose_model']['d_model']:
+            raise ValueError('shared_aux requires matching condition and pose widths')
+        value = weights.get('shared_aux')
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError('shared_aux requires a positive finite loss_weights.shared_aux')
+    elif 'shared_aux' in weights:
+        raise ValueError('loss_weights.shared_aux requires shared_aux')
 
     source = cfg.get('flow_source', {'type': 'gaussian'})
     if not isinstance(source, dict) or source.get('type') not in ('gaussian', 'aux_structured'):

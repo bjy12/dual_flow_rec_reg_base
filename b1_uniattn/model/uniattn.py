@@ -46,6 +46,15 @@ class UniAttnModel(nn.Module):
                                           nn.SiLU(), nn.Linear(hidden, 9))
             nn.init.zeros_(self.aux_head[-1].weight)
             nn.init.zeros_(self.aux_head[-1].bias)
+        self.shared_aux_head = None
+        if 'shared_aux' in config:
+            width = 5 * config['uni_attn']['out_dim']
+            hidden = config['shared_aux']['hidden_dim']
+            with torch.random.fork_rng(devices=[]):
+                self.shared_aux_head = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, hidden),
+                                                     nn.SiLU(), nn.Linear(hidden, 3))
+                nn.init.zeros_(self.shared_aux_head[-1].weight)
+                nn.init.zeros_(self.shared_aux_head[-1].bias)
         source = config.get('flow_source', {'type': 'gaussian'})
         self.source_type = 'direct_regression' if self.direct_regression else source['type']
         if self.source_type == 'aux_structured':
@@ -69,6 +78,10 @@ class UniAttnModel(nn.Module):
     def aux_pose(self, m, g, q_pre):
         features = torch.cat((m, g[:, None].expand_as(m)), dim=-1)
         return q_pre + self.aux_head(features)
+
+    def shared_shift_pred(self, m):
+        """Predict the mean normalized LPS shift across all five vertebrae."""
+        return self.shared_aux_head(m.flatten(1))
 
     def flow_source(self, q_aux, eps, scale_mm):
         local = eps[..., :3] * eps.new_tensor(self.local_mm)
@@ -134,6 +147,13 @@ class UniAttnModel(nn.Module):
         target = batch['q_intra']
         source = torch.randn_like(target)
         extra = {}
+        if self.shared_aux_head is not None:
+            gt_shift = (target[..., :3] - batch['q_pre'][..., :3]).mean(dim=1)
+            diff = self.shared_shift_pred(m) - gt_shift
+            scale = batch['normalization_scale_mm']
+            extra['shared_aux'] = diff.square().mean()
+            extra['shared_aux_mm'] = (diff.detach().norm(dim=-1) * scale).mean()
+            extra['shared_aux_p_mm'] = (diff[:, 1].detach().abs() * scale).mean()
         if self.aux_head is not None:
             q_aux = self.aux_pose(m, g, batch['q_pre'])
             residual = q_aux - target
@@ -150,19 +170,25 @@ class UniAttnModel(nn.Module):
         geo = rotation_error_rad(endpoint['pose_matrices'], batch['object_t_matrix']).mean() * (180.0 / math.pi)
         weights = self.config['loss_weights']
         loss = weights['pose_fm']*fm + weights['geo']*geo
-        if extra:
+        if 'aux' in extra:
             loss = loss + weights['aux'] * extra['aux']
+        if 'shared_aux' in extra:
+            loss = loss + weights['shared_aux'] * extra['shared_aux']
         return dict(loss=loss, pose_fm=fm,
                     geo=geo, degenerate_fraction=endpoint['degenerate'].float().mean(), **extra)
 
     @torch.no_grad()
-    def predict_pose(self, batch, pose_steps=2, noise=None):
+    def predict_pose(self, batch, pose_steps=2, noise=None, *, shared_depth_alpha=0.0):
         if self.training:
             raise ValueError('Call eval() before inference')
         if type(pose_steps) is not int or pose_steps < 0:
             raise ValueError('pose_steps must be a nonnegative integer')
         if self.direct_regression and pose_steps != 0:
             raise ValueError('Direct regression requires pose_steps=0')
+        if type(shared_depth_alpha) not in (int, float) or not 0 <= shared_depth_alpha <= 1:
+            raise ValueError('shared_depth_alpha must be in [0, 1]')
+        if shared_depth_alpha and self.shared_aux_head is None:
+            raise ValueError('shared_depth_alpha requires shared_aux_head')
         m, g, *memory = self.encode(batch)
         if pose_steps == 0:
             if self.aux_head is None:
@@ -176,4 +202,13 @@ class UniAttnModel(nn.Module):
             q_aux = self.aux_pose(m, g, batch['q_pre'])
             noise = self.flow_source(q_aux, noise, batch['normalization_scale_mm'])
         q = self.pose_flow.integrate(noise, m, g, batch['q_pre'], pose_steps, *memory)
-        return self.decode_prediction(q, batch)
+        prediction = self.decode_prediction(q, batch)
+        if shared_depth_alpha:
+            flow_p = (q[..., 1] - batch['q_pre'][..., 1]).mean(dim=1)
+            shift = shared_depth_alpha * (self.shared_shift_pred(m)[:, 1] - flow_p)
+            # Translate all three points after decoding to avoid rotation roundoff.
+            prediction['q_intra'][..., 1::3] += shift[:, None, None]
+            shift_mm = shift * batch['normalization_scale_mm']
+            prediction['frame_intra_lps'][..., 1, 3] += shift_mm[:, None]
+            prediction['pose_matrices'][..., 1, 3] += shift_mm[:, None]
+        return prediction
