@@ -329,9 +329,15 @@ def verify_metrics(path, saved, cooldown):
         raise ValueError(f'Metrics and checkpoint disagree{hint}')
 
 
+def default_config():
+    import sys
+    suffix = '' if sys.platform == 'win32' else '_3090'
+    return Path(__file__).resolve().parents[1] / 'configs' / f'v1_fpn_fast_d2_afh_s42{suffix}.json'
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--config', type=Path, required=True)
+    parser.add_argument('--config', type=Path, default=default_config(), help='Defaults to D2-AFH seed 42')
     parser.add_argument('--device', default='cuda', choices=('cpu', 'cuda'))
     parser.add_argument('--output', type=Path)
     group = parser.add_mutually_exclusive_group()

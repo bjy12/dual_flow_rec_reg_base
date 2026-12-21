@@ -20,7 +20,7 @@ class AnchorFeatureHeadTest(unittest.TestCase):
                 expected = expected_d2_ablation(seed, remote)
                 expected['uni_attn']['anchor_feature_head'] = True
                 root = '/root/data-fs/b1-uniattn/runs' if remote else 'H:/code_space/b1-uniattn/runs'
-                expected['training']['output_dir'] = f'{root}/d2_afh_v1_s{seed}'
+                expected['training']['output_dir'] = f'{root}/baseline2_d2_afh_s{seed}'
                 self.assertEqual(settings('d2_afh', seed, remote), expected)
         for key, value in [('anchor_feature_head', 1), ('anchor_feature_head', 'false'), ('dim', 120)]:
             cfg = settings('d2_afh')

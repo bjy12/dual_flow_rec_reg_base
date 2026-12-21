@@ -12,7 +12,7 @@ from b1_uniattn.pose_codec import encode
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODES = {'d2': 'split_layer1', 'd4': 'independent'}
+MODES = {'d2': 'split_layer1'}
 
 
 def settings(variant, seed=42, remote=False):
@@ -74,7 +74,7 @@ class EncoderSharingTest(unittest.TestCase):
     def test_serial_validation_and_snapshot_schedule(self):
         expected_val = [160, 180, 200, 205, 210, 215, 220, 225, 230]
         expected_snaps = list(range(20, 141, 20)) + expected_val
-        for variant in ('d0', 'd2', 'd4'):
+        for variant in ('d0', 'd2'):
             for seed in (42, 43):
                 for remote in (False, True):
                     cfg = settings(variant, seed, remote)
@@ -151,7 +151,7 @@ class EncoderSharingTest(unittest.TestCase):
             features = ref.encoder(torch.cat((batch['pre_drr_ap'], batch['intra_drr_ap']))).chunk(2)
             conditions = ref.encode(inputs)
             prediction = ref.predict_pose(inputs, 4, noise)
-            for variant, count in [('d0', 5936203), ('d2', 6155275), ('d4', 7621387)]:
+            for variant, count in [('d0', 5936203), ('d2', 6155275)]:
                 model = make_model(variant, seed)
                 self.assertTrue(torch.equal(torch.get_rng_state(), rng))
                 self.assertEqual(sum(p.numel() for p in model.parameters()), count)
@@ -173,7 +173,7 @@ class EncoderSharingTest(unittest.TestCase):
     @torch.no_grad()
     def test_image_order_batch_sizes_and_isolation(self):
         pre, intra = torch.rand(2, 3, 1, 256, 256)
-        for variant in ('d0', 'd2', 'd4'):
+        for variant in ('d0', 'd2'):
             model = make_model(variant)
             with self.assertRaises(ValueError):
                 model.encode_images(pre, intra[:1])
@@ -208,7 +208,7 @@ class EncoderSharingTest(unittest.TestCase):
 
     def test_full_loss_and_gradient_sum(self):
         batch = sample()
-        for variant in ('d0', 'd2', 'd4'):
+        for variant in ('d0', 'd2'):
             model = make_model(variant)
             terms = model(batch)
             terms['loss'].backward()

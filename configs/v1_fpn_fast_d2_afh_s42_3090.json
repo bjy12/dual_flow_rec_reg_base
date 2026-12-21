@@ -32,7 +32,7 @@
     "validation_seed": 2026,
     "cpu_threads": 4,
     "precision": "fp32",
-    "output_dir": "/root/data-fs/b1-uniattn/runs/d2_afh_v1_s42",
+    "output_dir": "/root/data-fs/b1-uniattn/runs/baseline2_d2_afh_s42",
     "snapshot_every_epochs": 20,
     "ema_decay": 0.998,
     "allow_tf32": true,

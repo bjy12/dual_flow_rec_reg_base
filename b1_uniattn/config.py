@@ -83,25 +83,8 @@ def _validate_options(t, v):
 
 def _validate_pose_model(pose):
     base_keys = frozenset(('d_model', 'depth', 'num_heads', 'ffn_dim'))
-    arch = pose.get('arch', 'dual_expert')
-    if arch == 'direct_regression':
-        if set(pose) != {'arch', 'd_model'} or type(pose['d_model']) is not int or pose['d_model'] < 1:
-            raise ValueError('direct_regression requires only arch and a positive integer d_model')
-        return
-    if arch == 'dual_expert':
-        keys = set(pose)
-        if not (base_keys <= keys <= (base_keys | {'arch'})):
-            raise ValueError(f'Invalid dual_expert pose_model keys: {sorted(keys)}')
-    elif arch == 'cross_attn_dit':
-        expected = base_keys | {'arch', 'adaln_cond', 'pose_self_attn'}
-        if set(pose) != expected:
-            raise ValueError(f'Invalid cross_attn_dit pose_model keys: {sorted(pose)}')
-        if pose['adaln_cond'] not in ('time', 'time_m', 'time_m_g'):
-            raise ValueError(f"Unsupported adaln_cond: {pose['adaln_cond']}")
-        if type(pose['pose_self_attn']) is not bool:
-            raise ValueError('pose_self_attn must be a boolean')
-    else:
-        raise ValueError(f'Unsupported pose_model arch: {arch}')
+    if pose.pop('arch', 'dual_expert') != 'dual_expert' or set(pose) != base_keys:
+        raise ValueError('Expected the standard dual-expert PoseFlow configuration')
     for name in base_keys:
         if type(pose[name]) is not int or pose[name] < 1:
             raise ValueError(f'{name} must be a positive integer')
@@ -109,67 +92,17 @@ def _validate_pose_model(pose):
         raise ValueError('d_model must be divisible by num_heads')
 
 
-def _validate_head(head):
-    if (not isinstance(head, dict) or set(head) != {'hidden_dim'}
-            or type(head['hidden_dim']) is not int or head['hidden_dim'] < 1):
-        raise ValueError('aux_head requires a positive integer hidden_dim')
-
-
-def _validate_direct(cfg):
-    _validate_head(cfg.get('aux_head'))
-    if cfg['pose_model']['d_model'] != cfg['uni_attn']['out_dim']:
-        raise ValueError('Direct regression requires d_model == uni_attn.out_dim')
-    if 'flow_source' in cfg:
-        raise ValueError('Direct regression does not use flow_source')
-    weights = cfg['loss_weights']
-    if (not isinstance(weights, dict) or set(weights) != {'pose_mse', 'geo'}
-            or any(type(w) not in (int, float) or not math.isfinite(w) for w in weights.values())
-            or weights['pose_mse'] <= 0 or weights['geo'] < 0):
-        raise ValueError('Direct regression requires finite pose_mse > 0 and geo >= 0')
-    v = cfg['validation']
-    if type(v.get('pose_steps')) is not int or v['pose_steps'] != 0:
-        raise ValueError('Direct regression requires pose_steps=0')
-    for key in ('log_steps', 'final_steps'):
-        if v.get(key) != [0] or type(v[key][0]) is not int:
-            raise ValueError(f'Direct regression requires {key}=[0]')
-
-
-def _validate_aux(cfg):
-    has_aux = 'aux_head' in cfg
-    weights = cfg['loss_weights']
-    if has_aux:
-        _validate_head(cfg['aux_head'])
-        value = weights.get('aux')
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ValueError('aux_head requires a positive finite loss_weights.aux')
-    elif 'aux' in weights:
-        raise ValueError('loss_weights.aux requires aux_head')
-
-    source = cfg.get('flow_source', {'type': 'gaussian'})
-    if not isinstance(source, dict) or source.get('type') not in ('gaussian', 'aux_structured'):
-        raise ValueError('Unknown flow source')
-    if source['type'] == 'aux_structured':
-        if not has_aux or cfg['pose_model'].get('arch') != 'cross_attn_dit':
-            raise ValueError('aux_structured requires aux_head and cross_attn_dit')
-        if set(source) != {'type', 'global_mm', 'local_mm', 'rotation_deg'}:
-            raise ValueError('Invalid aux_structured parameters')
-        for key in ('global_mm', 'local_mm'):
-            if not isinstance(source[key], list) or len(source[key]) != 3:
-                raise ValueError(f'{key} requires three LPS scales')
-        scales = [*source['global_mm'], *source['local_mm'], source['rotation_deg']]
-        if any(type(x) not in (int, float) or not math.isfinite(x) or x < 0 for x in scales) or not any(scales):
-            raise ValueError('Structured noise requires finite nonnegative scales and at least one positive scale')
-    elif set(source) != {'type'}:
-        raise ValueError('Gaussian flow source takes no parameters')
-
+def _validate_flow(cfg):
+    if 'aux_head' in cfg or 'aux' in cfg['loss_weights'] or cfg.get('flow_source', {'type': 'gaussian'}) != {'type': 'gaussian'}:
+        raise ValueError('Baseline 2 uses Gaussian flow without auxiliary heads')
     validation = cfg['validation']
     main_steps = validation.get('pose_steps', 4)
     if type(main_steps) is not int or main_steps < 1:
         raise ValueError('pose_steps must be a positive integer')
     for key in ('final_steps', 'log_steps'):
         for steps in validation.get(key, ()):
-            if type(steps) is not int or steps < 0 or (steps == 0 and not has_aux):
-                raise ValueError(f'Invalid {key}: zero steps requires aux_head')
+            if type(steps) is not int or steps < 1:
+                raise ValueError(f'Invalid {key}: expected positive steps')
 
 
 def model_config(config):
@@ -183,8 +116,8 @@ def model_config(config):
         raise ValueError('Unsupported attention mask')
     if type(attn.get('anchor_feature_head', False)) is not bool:
         raise ValueError('anchor_feature_head must be a boolean')
-    if type(attn.get('split_patch_embed', False)) is not bool:
-        raise ValueError('split_patch_embed must be a boolean')
+    if attn.pop('split_patch_embed', False) is not False:
+        raise ValueError('Baseline 2 uses shared patch embedding')
     if attn.get('anchor_feature_head') and attn['dim'] % 32:
         raise ValueError('anchor_feature_head requires a width divisible by 32 for GroupNorm')
     if cfg['model_type'] != 'b1_uni_attn_v1' or cfg['training']['precision'] != 'fp32':
@@ -192,7 +125,7 @@ def model_config(config):
     encoder = dict(cfg['encoder'])
     channels = encoder.pop('out_channels')
     sharing = encoder.pop('sharing', 'shared')
-    if sharing not in ('shared', 'split_layer1', 'independent'):
+    if sharing not in ('shared', 'split_layer1'):
         raise ValueError(f'Unsupported encoder sharing: {sharing}')
     legacy = dict(type='resnet50_fpn_layer12', weights=None, input_channels=1, views=[12], normalization='group')
     if encoder and encoder != legacy:
@@ -204,14 +137,9 @@ def model_config(config):
     if cfg.pop('initialization', 'random') != 'random':
         raise ValueError('Expected random encoder initialization')
     _validate_options(cfg['training'], cfg['validation'])
-    direct = pose.get('arch') == 'direct_regression'
-    if not direct:
-        pose.pop('pointnet', None)
+    pose.pop('pointnet', None)
     _validate_pose_model(pose)
-    if direct:
-        _validate_direct(cfg)
-    else:
-        _validate_aux(cfg)
+    _validate_flow(cfg)
     return cfg | dict(encoder=encoder, pose_model=pose, uni_attn=attn)
 
 

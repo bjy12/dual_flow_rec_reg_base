@@ -9,7 +9,7 @@ from pathlib import Path
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="Parent directory for both seeds")
-    parser.add_argument("--prefix", default="v1_fpn_fast", choices=("v1_fpn", "v1_fpn_fast"),
+    parser.add_argument("--prefix", default="v1_fpn_fast_d2_afh", choices=("v1_fpn_fast_d2_afh", "v1_fpn", "v1_fpn_fast"),
                         help="Config family: configs/<prefix>_s{42,43}_3090.json")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -20,7 +20,7 @@ def main():
         print(f"Starting {exp} in {out}", flush=True)
         cmd = [sys.executable, "-u", "-m", "b1_uniattn.train", "--config", str(config),
                "--output", str(out)]
-        if args.prefix == "v1_fpn_fast":
+        if args.prefix != "v1_fpn":
             cmd.append("--below-normal")
         subprocess.run(cmd, cwd=root, check=True)
         print(f"Completed {exp}", flush=True)
