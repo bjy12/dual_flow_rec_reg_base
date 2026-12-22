@@ -31,13 +31,12 @@ Training supports **two compute targets** and both may run simultaneously across
 
 - **Target A — Local Windows GPU**:
   - Default config: `configs/v1_fpn_fast_d2_afh_s42.json` (use `configs/v1_fpn_s42.json` only when reproducing the legacy `bs=6` baseline)
-  - Write outputs to the centralized runs folder on `H:` so removing a worktree never deletes trained weights:
-    ```powershell
-    C:\Users\bjy\.conda\envs\py310-rpf\python.exe -m b1_uniattn.train `
-      --config configs/v1_fpn_fast_d2_afh_s42.json `
-      --output H:\code_space\b1-uniattn\runs\<exp_name> `
-      --below-normal
-    ```
+  - **Mandatory for every local launch, including smoke tests, resumes and serial queues.** Use Windows Task Scheduler to own the entire job. Orca can evict a session and terminate its child processes. Never launch training or the queue directly from Codex/Orca, even with a hidden window, detached shell or standalone `Start-Process`. If scheduling fails, report the blocker and do not fall back to a session-owned process.
+  - Before launch, check GPU use, existing tasks, processes and output paths to avoid duplicate writers. Snapshot the exact package, configs and launcher under `H:\code_space\b1-uniattn\runs\_logs\<unique_queue_id>\`. Keep stdout, stderr and the queue log there. Run from this snapshot using absolute paths, independent of the worktree and its `notes/`. Keep each run's outputs in `H:\code_space\b1-uniattn\runs\<exp_name>\`.
+  - Register a uniquely named, on-demand task with `Register-ScheduledTask` and run it via `Start-ScheduledTask`. Use the current user, limited privileges, an explicit working directory, hidden PowerShell, `MultipleInstances IgnoreNew` and no execution time limit. An interactive task requires the user to remain signed in. Do not assume survival across logout or reboot.
+  - Inside the scheduled launcher, use `C:\Users\bjy\.conda\envs\py310-rpf\python.exe -u -m b1_uniattn.train` with explicit `--config` and `--output`. Set the child process priority to `BelowNormal` via PowerShell (the CLI flag previously raised WinError 6). Record each PID, wait for completion including final evaluation, and stop the queue on errors or missing expected outputs.
+  - For resume, preserve the original snapshot and back up checkpoints, config and metrics. Confirm raw, EMA and metrics agree on epoch and global step before using `--resume` with the original output directory. Never silently restart from scratch.
+  - Verify task state, training PID, GPU activity and stderr. Before reporting a successful start or resume, verify advancing metrics and matching raw/EMA checkpoints after at least one new epoch. Report the task name, PID, progress and log paths. For a completed smoke test, verify successful exit and its expected artifacts.
 - **Target B — Remote Server `exp_3090` (RTX 3090, passwordless SSH)**:
   - Default config: `configs/v1_fpn_fast_d2_afh_s42_3090.json` (default of `scripts/remote.ps1`; pass `-Config configs/v1_fpn_s42_3090.json` or `-SeedPair -Legacy` for the legacy `bs=6` baseline)
   - Store every remote run under `/root/data-fs/b1-uniattn/runs/<exp_name>/`. This includes raw and EMA checkpoints, best weights, snapshots, metrics, validation files, and final evaluation results. Store launcher logs under `/root/data-fs/b1-uniattn/runs/_logs/`.
