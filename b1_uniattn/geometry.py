@@ -27,13 +27,21 @@ def verify_projector(meta, expected):
             raise ValueError(f'Projector mismatch: {key}')
 
 
+def projection_depth(points_renderer, projector):
+    """Axial source-to-point-plane distance in renderer mm."""
+    x, y, _ = points_renderer.unbind(-1)
+    theta = math.radians(projector['angle_degrees'])
+    denominator = projector['DSO'] - x * math.cos(theta) - y * math.sin(theta)
+    if not torch.isfinite(points_renderer).all() or not (torch.isfinite(denominator) & (denominator > 0)).all():
+        raise ValueError('Points must be finite and in front of the source plane')
+    return denominator
+
+
 def project_points(points_renderer, projector):
     """Return (row,col) in detector pixels."""
     x, y, z = points_renderer.unbind(-1)
     theta = math.radians(projector['angle_degrees'])
-    denominator = projector['DSO'] - x * math.cos(theta) - y * math.sin(theta)
-    if not torch.isfinite(points_renderer).all() or (denominator <= 0).any():
-        raise ValueError('Points must be finite and in front of the source plane')
+    denominator = projection_depth(points_renderer, projector)
     magnification = projector['DSD'] / denominator
     h, w = projector['nDetector']
     dr, dc = projector['dDetector']

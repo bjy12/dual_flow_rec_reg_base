@@ -27,7 +27,7 @@ class UniAttnModel(nn.Module):
             self.intra_encoder = self.encoder.copy_through_layer1()
         elif self.sharing != 'shared':
             raise ValueError(f'Unsupported encoder sharing: {self.sharing}')
-        self.condition = UniAttnCondition(**config['uni_attn'])
+        self.condition = UniAttnCondition(**config['uni_attn'], projector=config['geometry']['projector'])
         self.pose_flow = PoseFlow(**config['pose_model'])
 
     def encode_images(self, pre, intra):

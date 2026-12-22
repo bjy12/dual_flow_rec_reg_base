@@ -11,6 +11,7 @@ param(
     [string]$RemoteRepo = "/root/codespace/b1-uniattn",
     [string]$RemotePython = "/root/miniconda3/envs/py310-rpf/bin/python",
     [string[]]$ExtraArgs = @(),
+    [switch]$M3Pair,
     [switch]$SeedPair,
     [switch]$Fast,
     [switch]$Legacy
@@ -58,7 +59,13 @@ switch ($Action) {
         if ($Fast -and $Legacy) {
             throw 'Cannot combine -Fast and -Legacy.'
         }
-        if ($SeedPair) {
+        if ($M3Pair) {
+            if ($SeedPair -or $ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
+                throw 'M3Pair uses fixed M3 and M3-RoPE server configs and smoke checks.'
+            }
+            $Config = "M3 and M3-RoPE s42 3090"
+            $trainArgs = "scripts/train_m3_pair.py"
+        } elseif ($SeedPair) {
             if ($ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
                 throw 'SeedPair uses both server configs with their full training schedules.'
             }

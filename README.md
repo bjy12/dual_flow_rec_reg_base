@@ -9,6 +9,22 @@
 - 每节椎体 32 个点，单头池化，保留完整 MProj。Pose Flow 从标准高斯噪声起步。
 - 默认 seed 42，batch 12，学习率 1.4e-4，EMA 0.998，200 轮稳定训练加 30 轮 WSD。
 
+## 可选实验 · M3 与物理分块 RoPE
+
+| seed 42，均使用共享 QKV | Windows | exp_3090 |
+| --- | --- | --- |
+| 仅改掩码 | [M3](configs/v1_fpn_fast_d2_afh_m3_s42.json) | [M3](configs/v1_fpn_fast_d2_afh_m3_s42_3090.json) |
+| M3 + 以下三项 | [完整方案](configs/v1_fpn_fast_d2_afh_m3_physics_s42.json) | [完整方案](configs/v1_fpn_fast_d2_afh_m3_physics_s42_3090.json) |
+
+在 `uni_attn` 中独立设置各项，省略时保持 B2。Token 顺序为 A（术前点）、I（术中图像）、P（术前图像）。箭头表示左侧 Query 读取右侧 K/V。每个 Query 的所有可见 Key 共享一次 Softmax。
+
+- `mask_mode` 默认 `baseline`。`m3` 允许 A 读 A/I、I 读 A/I/P、P 只读 P。AFH 仍采样术前图像，I 仍可传递 P 的信息。
+- `aa_xyz_rope: true` 只改 A→A。头 1、2 保留 UV，头 3、4 按 6/6/4 对旋转共同渲染坐标 XYZ。三轴频率均从 1 到 π/16 对数采样，再除以等中心每 Patch 的毫米数（当前 15.13 mm，非等距像素取行列间距几何平均）。
+- `projection_bias` 保留原 UV/UVD，在 A→I、I→A 或双向（`direction` 为 `a_to_i`、`i_to_a`、`both`）加上 `-min(cap, strength × d² / (2 × sigma_mm²))`。d 为从术前投影到 Patch 中心的偏移按该点深度换算的横向毫米数。示例宽度 20 mm、强度 0.25、上限 2 仅为实验初值，小位移偏好尚待验证，强度为 0 时关闭。
+- `ip_partial_uv: true` 只改 I→P，每头 U、V 各保留覆盖最高和最低频的 4 对，其余相位归零，通道仍参与点积。I→I、P→P 不变。
+
+开关不增加可学习参数。同一 `qkv_mode` 可严格加载旧权重，改变配置应另设输出目录。训练前按 [AGENTS.md](AGENTS.md) 做单轮检查。
+
 ## 入口
 
 训练入口按平台选择 [Windows](configs/v1_fpn_fast_d2_afh_s42.json) 或 [exp_3090](configs/v1_fpn_fast_d2_afh_s42_3090.json)。

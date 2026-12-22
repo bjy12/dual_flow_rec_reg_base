@@ -105,6 +105,26 @@ def _validate_flow(cfg):
                 raise ValueError(f'Invalid {key}: expected positive steps')
 
 
+def validate_block_attention(mask_mode='baseline', aa_xyz_rope=False, ip_partial_uv=False,
+                             projection_bias=None):
+    if mask_mode not in ('baseline', 'm3'):
+        raise ValueError('Unsupported uni_attn.mask_mode')
+    if type(aa_xyz_rope) is not bool or type(ip_partial_uv) is not bool:
+        raise ValueError('aa_xyz_rope and ip_partial_uv must be booleans')
+    if projection_bias is None:
+        return
+    if not isinstance(projection_bias, dict) or set(projection_bias) != {
+            'direction', 'sigma_mm', 'strength', 'cap'}:
+        raise ValueError('Invalid uni_attn.projection_bias fields')
+    if projection_bias['direction'] not in ('a_to_i', 'i_to_a', 'both'):
+        raise ValueError('Invalid projection_bias.direction')
+    for key in ('sigma_mm', 'strength', 'cap'):
+        value = projection_bias[key]
+        if (type(value) not in (int, float) or not math.isfinite(value)
+                or value < 0 or (key != 'strength' and value == 0)):
+            raise ValueError(f'Invalid projection_bias.{key}')
+
+
 def model_config(config):
     """Read baseline checkpoint settings and current training settings alike."""
     cfg = dict(config)
@@ -116,6 +136,10 @@ def model_config(config):
         raise ValueError('Unsupported attention mask')
     if type(attn.get('anchor_feature_head', False)) is not bool:
         raise ValueError('anchor_feature_head must be a boolean')
+    if attn.get('qkv_mode', 'shared') not in ('shared', 'split_three', 'anchor_image'):
+        raise ValueError('Unsupported uni_attn.qkv_mode')
+    validate_block_attention(attn.get('mask_mode', 'baseline'), attn.get('aa_xyz_rope', False),
+                             attn.get('ip_partial_uv', False), attn.get('projection_bias'))
     if attn.pop('split_patch_embed', False) is not False:
         raise ValueError('Baseline 2 uses shared patch embedding')
     if attn.get('anchor_feature_head') and attn['dim'] % 32:
