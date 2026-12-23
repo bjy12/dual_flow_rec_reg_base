@@ -12,6 +12,7 @@ param(
     [string]$RemotePython = "/root/miniconda3/envs/py310-rpf/bin/python",
     [string[]]$ExtraArgs = @(),
     [switch]$SeedPair,
+    [switch]$PointRayPair,
     [switch]$Fast,
     [switch]$Legacy
 )
@@ -58,7 +59,13 @@ switch ($Action) {
         if ($Fast -and $Legacy) {
             throw 'Cannot combine -Fast and -Legacy.'
         }
-        if ($SeedPair) {
+        if ($PointRayPair) {
+            if ($SeedPair -or $ExtraArgs -or $Fast -or $Legacy -or $PSBoundParameters.ContainsKey('Config')) {
+                throw 'PointRayPair uses the two server configs with gated smoke checks.'
+            }
+            $Config = 'point_ray + point_ray_dual, seed 42'
+            $trainArgs = "scripts/train_point_ray_pair.py '$RemoteRuns/$ExpName'"
+        } elseif ($SeedPair) {
             if ($ExtraArgs -or $PSBoundParameters.ContainsKey('Config')) {
                 throw 'SeedPair uses both server configs with their full training schedules.'
             }
